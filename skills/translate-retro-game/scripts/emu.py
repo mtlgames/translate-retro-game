@@ -188,6 +188,44 @@ def desmume_ini(exe, out, battery):
     return path, old
 
 
+_JOB = None
+
+
+def kill_with_us(pid):
+    """Windows: put pid in a kill-on-close job, so the OS kills it and everything it starts whenever this process
+    ends, however it ends (a killed or cancelled caller left a hung pcsx-redux.main holding the .bin for hours).
+    Elsewhere a no-op; a failed assign (a parent job forbidding it) leaves only the timeout's kill_tree."""
+    global _JOB
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.OpenProcess.restype = w.HANDLE
+    k.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+    k.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD)
+    k.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
+    k.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
+    k.CloseHandle.argtypes = (w.HANDLE,)
+    if _JOB is None:
+        class Basic(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
+            _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", w.DWORD), ("c", ctypes.c_size_t),
+                        ("d", ctypes.c_size_t), ("e", w.DWORD), ("f", ctypes.c_size_t), ("g", w.DWORD), ("h", w.DWORD)]
+
+        class Extended(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            _fields_ = [("Basic", Basic), ("io", ctypes.c_uint64 * 6), ("i", ctypes.c_size_t * 4)]
+        info = Extended()
+        info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        job = k.CreateJobObjectW(None, None)  # 9 below = JobObjectExtendedLimitInformation
+        if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            return
+        _JOB = job  # never closed: the handle dies with this process, which is what kills the job
+    h = k.OpenProcess(0x0101, False, pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+    if h:
+        k.AssignProcessToJobObject(_JOB, h)
+        k.CloseHandle(h)
+
+
 def kill_tree(p):
     """A timeout kills only the child: also kill anything it started (PCSX-Redux's launcher leaves pcsx-redux.main)."""
     if os.name == "nt":
@@ -383,6 +421,7 @@ def run(a):
         extra["startupinfo"] = si
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                          errors="replace", cwd=cwd, **extra)  # stderr=DEVNULL made runs ~4x slower
+    kill_with_us(p.pid)
     print(f"emulator pid {p.pid} (to stop only this run: taskkill /T /F /PID {p.pid})", flush=True)
     try:
         stdout, rc = p.communicate(timeout=a.timeout + 30)[0], p.returncode
