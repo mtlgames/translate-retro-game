@@ -10,7 +10,8 @@ Route: "FRAMES KEYS" steps separated by ';' or newlines, "#" comments; KEYS is '
 cross circle square triangle start select up down left right ltrigger rtrigger. FRAMES are 60 Hz emulated frames. The CPU
 runs to each press edge and shot with cpu.runUntilTime and stops there, so a route lands on the same frames every run, as
 fast as the host allows. States load and save by path (game.state.load/save). Needs PPSSPPHeadless built from PPSSPP
-master of 2026-10-19 or later. One install per machine (fetch_emu.py ppsspp-headless puts it in SHARED below): the
+master of 2026-10-29 or later (QA fork qa-2+: older builds draw the system dialogs as empty boxes;
+refresh with fetch_emu.py ppsspp-headless --force). One install per machine (fetch_emu.py ppsspp-headless puts it in SHARED below): the
 debugger listens on a port, so Windows Firewall asks once per exe path; a copy per repo would ask again in each.
 In-game saves are per test: each run gets a fresh memstick in OUT/memstick (no saves, as a new console), seeded by
 --sav DIR (a save folder such as PSP/SAVEDATA/NPJH50457DATA00, or a whole SAVEDATA folder). --memstick DIR keeps one
@@ -141,8 +142,7 @@ class Run:
         self.out = out; os.makedirs(out, exist_ok=True)
         self.port = free_port()
         self.ms = memstick or os.path.join(out, 'memstick')
-        # --ppge (QA fork): draw the PSP system dialogs (save/load prompts) that stock headless leaves out
-        cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', '--ppge', *extra, os.path.abspath(iso)]
+        cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.ws = None; t0 = time.time()
