@@ -117,6 +117,20 @@ def _selftest():
         one = os.path.join(t, 'src', 'ULJM00001DATA00'); os.makedirs(one); open(os.path.join(one, 'PARAM.SFO'), 'w').close()
         seed_saves(os.path.join(t, 'a'), one); seed_saves(os.path.join(t, 'b'), os.path.join(t, 'src'))
         for m in 'ab': assert os.path.exists(os.path.join(t, m, 'PSP', 'SAVEDATA', 'ULJM00001DATA00', 'PARAM.SFO')), m
+
+    class Sock:   # wait_stop: PPSSPP runs past the target and never sends cpu.stepping by itself
+        t = 30
+        def gettimeout(self): return self.t
+        def settimeout(self, t): self.t = t
+    class FakeWS:
+        s = Sock(); us = 0; sent = []
+        def wait(self, ev):
+            if self.sent: return {'event': ev}
+            raise socket.timeout
+        def call(self, ev): self.us += 400_000; return {'stepping': False, 'us': self.us}
+        def _send(self, op, p): self.sent.append(json.loads(p)['event'])
+    r = Run.__new__(Run); r.ws = FakeWS()
+    assert r.wait_stop(1_000_000) == {'event': 'cpu.stepping'} and r.ws.sent == ['cpu.stepping'] and r.ws.s.t == 30
     print('selftest ok')
 
 def free_port():
@@ -164,7 +178,26 @@ class Run:
             self.ws.call('cpu.runUntilTime', us=target)
             # an older cpu.stepping (the entry-point break) may still be queued: go by the clock, which stops up to
             # a cycle short of the target
-            while self.ws.wait('cpu.stepping') and self.ws.call('cpu.status')['us'] < target - 100: pass
+            while self.wait_stop(target) and self.ws.call('cpu.status')['us'] < target - 100: pass
+
+    def wait_stop(self, target):
+        """Wait for cpu.stepping after a runUntilTime to TARGET (us). PPSSPPHeadless can run past the target without
+        ever stopping while every game thread waits (a text box waiting for a button): it looks like a game hang
+        until the socket times out. Poll the clock and stop the CPU ourselves once it is past the target (the frame
+        then lands late)."""
+        old = self.ws.s.gettimeout(); deadline = time.time() + (old or 1e9)
+        try:
+            while True:
+                self.ws.s.settimeout(1)
+                try: return self.ws.wait('cpu.stepping')
+                except socket.timeout:   # bytes already read stay in ws.buf: the next wait resumes the frame
+                    if time.time() > deadline: raise
+                self.ws.s.settimeout(old)
+                st = self.ws.call('cpu.status')
+                if not st['stepping'] and st['us'] >= target:
+                    self.ws._send(1, json.dumps({'event': 'cpu.stepping'}).encode())
+        finally:
+            self.ws.s.settimeout(old)
 
     def shot(self, name):
         r = self.ws.call('gpu.buffer.screenshot')
