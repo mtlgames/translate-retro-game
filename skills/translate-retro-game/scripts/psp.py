@@ -16,10 +16,13 @@ debugger listens on a port, so Windows Firewall asks once per exe path; a copy p
 In-game saves are per test: each run gets a fresh memstick in OUT/memstick (no saves, as a new console), seeded by
 --sav DIR (a save folder such as PSP/SAVEDATA/NPJH50457DATA00, or a whole SAVEDATA folder). --memstick DIR keeps one
 memstick across runs instead (play.py gives each session its own).
+Hardware: headless ignores ppsspp.ini; every run gets --appendconfig=assets/ppsspp-hw.ini (Japanese PSP-1000, circle OK,
+no fast memory) unless --emu-arg passes its own --appendconfig.
 Exit: 0 ok, 2 driver/emulator error, 3 smoke failed (flat final frame), 124 timeout."""
 import argparse, base64, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+HW_INI = os.path.join(HERE, '..', 'assets', 'ppsspp-hw.ini')   # a Japanese PSP-1000, not headless's test defaults
 sys.path.insert(0, HERE)
 import sheet as sheetmod  # noqa: E402  (stdlib PNG reader for the smoke check)
 
@@ -156,6 +159,7 @@ class Run:
         self.out = out; os.makedirs(out, exist_ok=True)
         self.port = free_port()
         self.ms = memstick or os.path.join(out, 'memstick')
+        if not any(x.startswith('--appendconfig') for x in extra): extra = [f'--appendconfig={HW_INI}', *extra]
         cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
