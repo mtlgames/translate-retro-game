@@ -9,7 +9,8 @@ except your one verdict file: no edits to the repo, no git, no subagents.
 - Optional: the original ROM's sheets (`work/qa/tour_jp/`, same ids) and `glossary.md`.
 
 ## How to look
-- Read each sheet whole first. Where text is small, zoom into it with
+- Read each sheet whole first. If you can't read a line letter by letter, the sheet is too small: `issue`
+  "unreadable at sheet scale", so it gets re-shot, rather than a guess at the text. Where text is small, zoom into it with
   `python -X utf8 $SKILL/scripts/sheet.py SHEET.png --crop x,y,w,h --zoom 3 --out <scratch>.png` and read that.
 - When something looks wrong, open the same id from `tour_jp/` (`sheet.py EN.png --compare JP.png`). If the
   original shows the same thing, it is the game's own behaviour: `ok`, with a note.
@@ -27,6 +28,9 @@ An `issue` is any of:
 - a list whose entries open a detail view (mail, quest, item or card description, log page) with no opened entry
   on the sheet: the tour never showed that box, so nobody has checked it (`issue`: "detail view not toured");
 - a name that differs from `glossary.md`.
+
+A defect that repeats across lines or sheets is an `issue` on every sheet it shows on. "Looks systematic", "minor"
+or "nit" is never a reason for `ok`: a systematic defect is the most important kind to report.
 
 Standing non-bugs, `ok` (the controller adds the game's own below):
 - text still typing out, a box mid-fade or mid-scroll, a cursor caught mid-blink;

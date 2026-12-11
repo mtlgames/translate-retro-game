@@ -3,18 +3,28 @@
     python qa_gate.py init  work/qa/manifest.tsv work/qa/tour [more dirs..] [--glob "*sheet*.png"] [--build build/game.sfc]
     python qa_gate.py todo  work/qa/manifest.tsv work/qa/verdicts [--size 30] [--out-dir work/qa/chunks]
     python qa_gate.py check work/qa/manifest.tsv work/qa/verdicts
+    python qa_gate.py scope work/qa/manifest.tsv
     python qa_gate.py waive work/qa/manifest.tsv "why this build needs no new tour"
 
 init   adds every matching PNG under the dirs to the manifest, one "id<TAB>path<TAB>sha1<TAB>changed" line (id = path
        relative to the first dir, without extension), and re-hashes the sheets already in it. Re-run it after every
        tour: a sheet whose pixels changed gets a new "changed" time, and verdicts written before that no longer
-       count. Unchanged sheets keep theirs. --build records the hash of the ROM the tour ran on (MANIFEST.build).
+       count. Unchanged sheets keep theirs. --build records the hash of the ROM the tour ran on (MANIFEST.build), and
+       tags each sheet written after that ROM with its hash (a sheet older than the ROM keeps its old tag).
+       Scoped re-tours: --text-src GLOB.. (the repo's text files) --export TEXT.tsv (the build's id,group,jp,en
+       export) --cover DIR --strings STRINGS.tsv [--mask M] (the tour's textcover logs, one run dir per scene)
+       [--ignore GLOB..] snapshot, per build, every git-tracked file's hash, each string's English and the strings
+       each scene showed (MANIFEST.snap/<build>.json; the options are kept in MANIFEST.scope for later inits).
+scope  prints the scenes to re-tour for the current build, with the reason: with a snapshot of the build a sheet
+       ran on, a change only to text files makes stale only the scenes that showed a changed string; any other
+       tracked file changed (code, font, tables, graphics) makes every sheet stale. Without one, every sheet.
 todo   lists the sheets with no current verdict, in chunks of --size: one chunk = one visual-QA subagent. Prints them,
        or with --out-dir writes one chunk_<round>_NNN.txt per chunk (id<TAB>path) and prints the file names. The count goes
        to stderr.
 check  exit 1 unless every manifest id has a current verdict "ok" or "fixed", and no sheet changed since init; and,
-       when init recorded a build, unless that file still has the recorded hash. Sheets alone can't show this: with no
-       new tour they stay unchanged, and their verdicts pass on a build nobody looked at.
+       when init recorded a build, unless every sheet ran on that file's current hash or `scope` leaves it out.
+       Sheets alone can't show this: with no new tour they stay unchanged, and their verdicts pass on a build nobody
+       looked at.
        A verdict file is TSV "id<TAB>ok|issue|fixed<TAB>note"; every *.tsv under the verdicts dir is read, oldest file
        first, so a later line for the same id (a re-check after a fix) overrides an earlier "issue".
 waive  accepts the current build without a new tour, for a hotfix whose scenes were re-checked some other way. The
@@ -22,7 +32,7 @@ waive  accepts the current build without a new tour, for a hotfix whose scenes w
 Each visual-QA subagent writes its own verdicts/<chunk>.tsv with its file-write tool, so parallel reviewers never
 share a file. references/emulator-qa.md §Visual QA has the dispatch; assets/visual-qa-brief.md is the brief.
 """
-import argparse, glob, hashlib, os, sys, time, uuid
+import argparse, fnmatch, glob, hashlib, json, os, subprocess, sys, time, uuid
 
 GOOD = {"ok", "fixed"}
 
@@ -47,15 +57,73 @@ def recorded_build(manifest):
     return digest, os.path.join(os.path.dirname(os.path.abspath(manifest)), rel)
 
 
-def stale_build(manifest):
-    """Why the sheets don't show the current build, or None. Prints an accepted waiver."""
+IGNORE = ["docs/**", "work/**", "tests/**", "*.md", ".*/**"]  # tracked files that never reach the build
+
+
+def scope_conf(manifest):
+    try:
+        with open(manifest + ".scope", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def git_root(manifest):
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=os.path.dirname(os.path.abspath(manifest)),
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def snapshot(manifest, conf):
+    """{files: path -> sha1, text: id -> English, shown: scene -> [ids]} of the working tree now."""
+    root = git_root(manifest)
+    if root is None:
+        return None
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True).stdout.decode("utf-8")
+    ignore = conf.get("ignore") or IGNORE
+    files = {f: sha1(os.path.join(root, f)) for f in out.split("\0")
+             if f and not any(fnmatch.fnmatch(f, g) for g in ignore)}
+    text, shown = {}, {}
+    exp = conf.get("export") and os.path.join(root, conf["export"])
+    if exp and os.path.exists(exp):
+        with open(exp, encoding="utf-8-sig") as f:
+            head = f.readline().rstrip("\n").split("\t")
+            col = head.index("en") if "en" in head else None
+            for line in f:
+                r = line.rstrip("\n").split("\t")
+                if r[0]:
+                    text[r[0]] = r[col] if col is not None and col < len(r) else "\t".join(r[1:])
+    cover, strings = (conf.get(k) and os.path.join(root, conf[k]) for k in ("cover", "strings"))
+    if cover and strings and os.path.exists(strings):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from textcover import TEXT, read_rows
+        mask = int(str(conf.get("mask") or "0xFFFFFFFF"), 0)
+        at = {}
+        for r in read_rows(strings):
+            at.setdefault(int(r[1], 16) & mask, []).append(r[0])
+        for log in glob.glob(os.path.join(cover, "**", "log.txt"), recursive=True):
+            scene = os.path.relpath(log, cover).replace("\\", "/").split("/")[0]
+            with open(log, encoding="utf-8", errors="replace") as f:
+                ids = {i for a in TEXT.findall(f.read()) for i in at.get(int(a, 16) & mask, [])}
+            shown[scene] = sorted(set(shown.get(scene, [])) | ids)
+    return {"files": files, "text": text, "shown": shown}
+
+
+def text_src(conf, path):
+    return any(fnmatch.fnmatch(path, g) for g in conf.get("text_src") or [])
+
+
+def stale_sheets(manifest, m=None):
+    """id -> why its sheet doesn't show the current build (none: every sheet does, or no build recorded)."""
     rec = recorded_build(manifest)
     if rec is None:
-        return None
+        return {}
     digest, path = rec
     now = sha1(path)
-    if now == digest:
-        return None
+    m = m or read_manifest(manifest)
+    old = {i: r[3] or digest for i, r in m.items() if (r[3] or digest) != now}
+    if not old:
+        return {}
     try:
         with open(manifest + ".waive", encoding="utf-8") as f:
             waived, reason = f.read().rstrip("\n").split("\t", 1)
@@ -63,9 +131,45 @@ def stale_build(manifest):
         waived, reason = "", ""
     if waived == now and reason.strip():
         print(f"WAIVED      build {now[:8]} has no tour: {reason}")
-        return None
-    return (f"STALE       the tour ran on build {digest[:8]}, but {path} is now {now[:8]}: re-run the tour and "
-            f'init --build, or for a hotfix: qa_gate.py waive {manifest} "<reason>"')
+        return {}
+    conf, live, why, unseen, snaps = scope_conf(manifest), None, {}, set(), {}
+    for tag in set(old.values()):
+        try:
+            with open(os.path.join(manifest + ".snap", tag + ".json"), encoding="utf-8") as f:
+                snap = json.load(f)
+        except (OSError, ValueError):
+            snap = None
+        if snap is not None and conf is not None and live is None:
+            live = snapshot(manifest, conf) or {}
+        if not snap or not live:
+            why[tag] = (None, f"ran on build {tag[:8]}, {path} is now {now[:8]} (no snapshot to scope by)")
+            continue
+        a, b = snap["files"], live["files"]
+        diff = [f for f in set(a) | set(b) if a.get(f) != b.get(f)]
+        # text files changed but no export to tell which strings: no scoping
+        code = sorted(f for f in diff if not text_src(conf, f) or not (snap["text"] and live["text"]))
+        if code:
+            why[tag] = (None, f"build {tag[:8]} -> {now[:8]} changed non-text files: {', '.join(code[:4])}")
+            continue
+        ids = {i for i in set(snap["text"]) | set(live["text"]) if snap["text"].get(i) != live["text"].get(i)}
+        hit = {s: sorted(ids & set(v)) for s, v in snap["shown"].items() if ids & set(v)}
+        unseen |= ids - {i for v in hit.values() for i in v}
+        why[tag] = (hit, f"build {tag[:8]} -> {now[:8]} changed text it showed")
+        snaps[tag] = snap
+    if unseen:
+        print(f"warning: {len(unseen)} changed strings no toured scene showed (textcover.py covers them): "
+              + ", ".join(sorted(unseen)[:8]))
+    out = {}
+    for i, tag in old.items():
+        hit, msg = why[tag]
+        scene = i.split("/")[0]
+        if hit is None:
+            out[i] = msg
+        elif scene not in snaps[tag]["shown"] and (hit or unseen):
+            out[i] = f"{msg}, and no text log for {scene} tells which"
+        elif scene in hit:
+            out[i] = f"{msg}: {', '.join(hit[scene][:4])}"
+    return out
 
 
 def waive(manifest, reason):
@@ -81,14 +185,14 @@ def waive(manifest, reason):
 
 
 def read_manifest(path):
-    """id -> [path, sha1, changed]; older two-column manifests read with no hash and changed 0."""
+    """id -> [path, sha1, changed, build it ran on]; older manifests read with no hash, changed 0, no build."""
     if not os.path.exists(path):
         return {}
     out = {}
     for line in open(path, encoding="utf-8"):
         r = line.rstrip("\n").split("\t")
         if len(r) >= 2 and r[0]:
-            out[r[0]] = [r[1], r[2] if len(r) > 2 else "", float(r[3]) if len(r) > 3 else 0.0]
+            out[r[0]] = [r[1], r[2] if len(r) > 2 else "", float(r[3]) if len(r) > 3 else 0.0, r[4] if len(r) > 4 else ""]
     return out
 
 
@@ -106,7 +210,7 @@ def read_verdicts(vdir):
     return out
 
 
-def init(manifest, dirs, pattern, build=None):
+def init(manifest, dirs, pattern, build=None, scope=None):
     known = read_manifest(manifest)
     base, now = dirs[0], time.time()
     new = changed = 0
@@ -114,24 +218,37 @@ def init(manifest, dirs, pattern, build=None):
         for p in sorted(glob.glob(os.path.join(d, "**", pattern), recursive=True)):
             i = os.path.splitext(os.path.relpath(p, base))[0].replace("\\", "/")
             if i not in known:
-                known[i] = [p, "", 0.0]
+                known[i] = [p, "", 0.0, ""]
                 new += 1
+    if build and not os.path.exists(build):
+        print(f"--build: {build} does not exist")
+        return 1
+    prev = (recorded_build(manifest) or ("",))[0]
+    bh, bt = (sha1(build), os.path.getmtime(build)) if build else ("", 0)
     for i, row in known.items():
         h = sha1(row[0])
         if h != row[1]:
             changed += bool(row[1])  # a first hash (new sheet, old manifest) is not a change
-            row[1:] = [h, now]
+            row[1:3] = [h, now]
+        if build:  # a sheet written after the build ran on it; an older one keeps the build it ran on
+            row[3] = bh if os.path.exists(row[0]) and os.path.getmtime(row[0]) >= bt else row[3] or prev or bh
     os.makedirs(os.path.dirname(manifest) or ".", exist_ok=True)
     with open(manifest, "w", encoding="utf-8", newline="\n") as f:
-        for i, (p, h, t) in known.items():
-            f.write(f"{i}\t{p}\t{h}\t{t!r}\n")
+        for i, (p, h, t, b) in known.items():
+            f.write(f"{i}\t{p}\t{h}\t{t!r}" + (f"\t{b}" if b else "") + "\n")
     if build:
-        if not os.path.exists(build):
-            print(f"--build: {build} does not exist")
-            return 1
         rel = os.path.relpath(os.path.abspath(build), os.path.dirname(os.path.abspath(manifest)))
         with open(manifest + ".build", "w", encoding="utf-8", newline="\n") as f:
-            f.write(f"{sha1(build)}\t{rel}\n")
+            f.write(f"{bh}\t{rel}\n")
+        conf = scope or scope_conf(manifest)
+        if scope:
+            with open(manifest + ".scope", "w", encoding="utf-8", newline="\n") as f:
+                json.dump(scope, f, indent=1)
+        snap = conf and snapshot(manifest, conf)
+        if snap:
+            os.makedirs(manifest + ".snap", exist_ok=True)
+            with open(os.path.join(manifest + ".snap", bh + ".json"), "w", encoding="utf-8", newline="\n") as f:
+                json.dump(snap, f)
     print(f"{new} sheets added, {changed} changed since their verdicts, {len(known)} in manifest")
     if not new and not known:
         pngs = sum(len(glob.glob(os.path.join(d, "**", "*.png"), recursive=True)) for d in dirs)
@@ -181,11 +298,25 @@ def check(manifest, vdir):
         print(f"NO VERDICT  {i}  {m[i][0]}")
     for i, (verdict, note, where, _) in bad:
         print(f"{verdict.upper():10s}  {i}  {note}  ({where})")
-    print(f"{len(m)} sheets: {len(missing)} without a current verdict, {len(bad)} not ok, {len(moved)} changed since init")
-    stale = stale_build(manifest)
+    stale = stale_sheets(manifest, m)
+    for i, why in list(stale.items())[:50]:
+        print(f"STALE       {i}  {why}")
+    print(f"{len(m)} sheets: {len(missing)} without a current verdict, {len(bad)} not ok, {len(moved)} changed since init, "
+          f"{len(stale)} stale")
     if stale:
-        print(stale)
+        print(f"re-tour the scenes `qa_gate.py scope {manifest}` lists, then init --build; "
+              f'for a hotfix re-checked some other way: qa_gate.py waive {manifest} "<reason>"')
     return 1 if missing or bad or moved or stale else 0
+
+
+def scope(manifest):
+    scenes = {}
+    for i, why in stale_sheets(manifest).items():
+        scenes.setdefault(i.split("/")[0], why)
+    for s, why in sorted(scenes.items()):
+        print(f"{s}\t{why}")
+    print(f"{len(scenes)} scenes to re-tour", file=sys.stderr)
+    return 0
 
 
 def _selftest():
@@ -234,21 +365,90 @@ def _selftest():
         assert check(man, vd) == 0  # a rebuild from the same source passes
         os.remove(rom)
         assert check(man, vd) == 1
+    _selftest_scope()
     print("selftest ok")
+
+
+def _selftest_scope():
+    """A text change re-tours only the scenes that showed it; a code change re-tours all."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        def put(rel, data, ahead=0):
+            p = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w", newline="\n").write(data)
+            t = time.time() + ahead
+            os.utime(p, (t, t))
+        git = lambda *a: subprocess.run(["git", *a], cwd=d, capture_output=True, check=True)
+        git("init", "-q")
+        put("tools/insert.py", "v1")
+        put("script/a.json", "A one\nB two")
+        put(".gitignore", "build/\nwork/\n")
+        git("add", "-A")
+        put("build/text.tsv", "id\tgroup\tjp\ten\nA\tdlg\tx\tone\nB\tdlg\ty\ttwo\n")
+        put("build/strings.tsv", "A\t100\nB\t200\n")
+        put("build/game.bin", "rom 1")
+        put("work/qa/cover/s01/log.txt", "TEXT 100\n", 1)
+        put("work/qa/cover/s02/log.txt", "TEXT 200\n", 1)
+        for s in ("s01", "s02"):
+            put(f"work/qa/tour/{s}/sheet.png", s, 1)
+        man, vd = os.path.join(d, "work/qa/manifest.tsv"), os.path.join(d, "work/qa/verdicts")
+        rel = lambda p: os.path.join(d, p)
+        args = ["init", man, rel("work/qa/tour"), "--build", rel("build/game.bin"), "--text-src", "script/**",
+                "--export", rel("build/text.tsv"), "--cover", rel("work/qa/cover"), "--strings", rel("build/strings.tsv")]
+        assert main(args) == 0
+        put("work/qa/verdicts/c0.tsv", "s01/sheet\tok\t\ns02/sheet\tok\t\n", 2)
+        assert check(man, vd) == 0
+        put("script/a.json", "A uno\nB two")  # text change, shown only by s01
+        put("build/text.tsv", "id\tgroup\tjp\ten\nA\tdlg\tx\tuno\nB\tdlg\ty\ttwo\n")
+        put("build/game.bin", "rom 2", 3)
+        assert sorted(stale_sheets(man)) == ["s01/sheet"]
+        assert check(man, vd) == 1
+        put("work/qa/tour/s01/sheet.png", "s01 new", 4)  # re-tour s01 only
+        put("work/qa/cover/s01/log.txt", "TEXT 100\n", 4)
+        assert main(args[:5]) == 0  # options come back from MANIFEST.scope
+        assert read_manifest(man)["s02/sheet"][3] != read_manifest(man)["s01/sheet"][3]
+        put("work/qa/verdicts/c1.tsv", "s01/sheet\tok\t\n", 5)
+        assert check(man, vd) == 0  # s02 ran on rom 1, but nothing it showed changed
+        put("tools/insert.py", "v2")  # code change: every sheet that didn't run on it is stale
+        put("build/game.bin", "rom 3", 6)
+        assert sorted(stale_sheets(man)) == ["s01/sheet", "s02/sheet"]
+        put("tools/insert.py", "v1")
+        put("work/qa/tour/s03/sheet.png", "s03", 7)  # a scene with no text log
+        put("build/game.bin", "rom 2", 6)
+        assert main(args[:5]) == 0
+        put("build/game.bin", "rom 4", 8)
+        put("build/text.tsv", "id\tgroup\tjp\ten\nA\tdlg\tx\tuno\nB\tdlg\ty\tdos\n")
+        put("script/a.json", "A uno\nB dos")
+        assert sorted(stale_sheets(man)) == ["s02/sheet", "s03/sheet"]
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["init", "todo", "check", "waive"])
+    ap.add_argument("cmd", choices=["init", "todo", "check", "scope", "waive"])
     ap.add_argument("manifest")
-    ap.add_argument("paths", nargs="+", help="init: tour dirs; todo/check: the verdicts dir; waive: the reason")
+    ap.add_argument("paths", nargs="*", help="init: tour dirs; todo/check: the verdicts dir; waive: the reason")
     ap.add_argument("--glob", default="*sheet*.png")
     ap.add_argument("--size", type=int, default=30)
     ap.add_argument("--out-dir", help="todo: write unique chunk_<round>_NNN.txt files containing id<TAB>path")
     ap.add_argument("--build", help="init: the ROM or disc image the tour ran on")
+    ap.add_argument("--text-src", nargs="+", help="init: globs of the repo's text files (scoped re-tours)")
+    ap.add_argument("--export", help="init: the build's text export, TSV with a header holding id and en")
+    ap.add_argument("--cover", help="init: the tour's textcover log dir, one run dir per scene")
+    ap.add_argument("--strings", help="init: the build's id<TAB>hex address table (textcover.py)")
+    ap.add_argument("--mask", help="init: address mask for --cover, e.g. 0x7FFFFF")
+    ap.add_argument("--ignore", nargs="+", help=f"init: tracked files that never reach the build (default {IGNORE})")
     a = ap.parse_args(argv)
+    if a.cmd != "scope" and not a.paths:
+        ap.error(f"{a.cmd} needs paths")
     if a.cmd == "init":
-        return init(a.manifest, a.paths, a.glob, a.build)
+        conf = {k: getattr(a, k) for k in ("text_src", "export", "cover", "strings", "mask", "ignore")}
+        root = git_root(a.manifest) or os.getcwd()  # stored relative to the repo, read back from there
+        for k in ("export", "cover", "strings"):
+            conf[k] = conf[k] and os.path.relpath(os.path.abspath(conf[k]), root).replace("\\", "/")
+        return init(a.manifest, a.paths, a.glob, a.build, conf if any(conf.values()) else None)
+    if a.cmd == "scope":
+        return scope(a.manifest)
     if a.cmd == "waive":
         return waive(a.manifest, " ".join(a.paths))
     if a.cmd == "todo":
