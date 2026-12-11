@@ -3,13 +3,16 @@
     python -X utf8 tools/batches.py split [--size 3500]   work/tl/bNNN.tsv and build/terms_bNNN.txt for untranslated JP
     python -X utf8 tools/batches.py check [bNNN ...]      a batch's output; with no batch, all shipped English
     python -X utf8 tools/batches.py merge bNNN ... [--overwrite]   check, then write the English into script/
+    python -X utf8 tools/batches.py fix FILE [--dry]      review fixes, id<TAB>English rows from any batches: check,
+                                                          then overwrite (--dry: check only)
     python -X utf8 tools/batches.py lint                  whole script: check, and every JP line has English or a
                                                           script/keep_jp.txt line "id reason" (the one-command check)
     python -X utf8 tools/batches.py pairs bNNN ... --out FILE [--lang2 FIELD]   reviewer pairs file, +-2 context lines;
                                                           --lang2 also lists each entry's FIELD (the existing translation)
     python -X utf8 tools/batches.py chapters [--synopsis docs/synopsis.md] [--out work/qa/story/chapters]
                                                           one story-pass file per chapter, in story order
-    python -X utf8 tools/batches.py fit "text" [--box GROUP]   width per line against that box's limit
+    python -X utf8 tools/batches.py fit "text" [--box GROUP | --id ID]   width per line against that box's limit;
+                                                          --id: that entry's limit and every check, as check runs them
     python -X utf8 tools/batches.py terms                 names and term families in 2+ batches missing from glossary.md
 
 Copied from the skill's assets/batches.py. Fit the ADAPTER section to this game's text format; the rest is shared.
@@ -34,16 +37,19 @@ BLANK = " 　"
 
 # ---- ADAPTER: this game's text format ----
 TOKEN = re.compile(r"\[[^\]\n]*\]")  # control codes and placeholders; must survive translation
-FREE = {"[n]"}  # layout codes the English may place freely
+FREE = {"[n]"}  # layout codes the English may place freely; one ending in ":" frees every argument ("{pause:")
 VARIABLE = r"\[var[^\]]*\]"  # a number the game draws: "1st" comes out as "1th"
 HONORIFICS = {}  # per the glossary ruling, e.g. {"先生": "-sensei", "さん": "-san"}; empty if honorifics are dropped
 NEWLINE = "\\n"  # how the script writes a line break inside en, e.g. "[nl]"
+PADS = set()  # codes that draw a blank cell (e.g. "[F4]"): placed freely, and count as blanks in the leading-blank check
 WIDTH_UNIT = "chars"  # "bytes" when a limit is a byte budget (one-byte English in an SJIS/UTF-8 slot)
+LISTS = set()  # box groups whose line breaks separate records (place lists, "NAME LVn" rows): EN keeps JP's line count
 # script/*.csv and *.tsv: this game's header name for each field; a file without the id and jp columns
 # (a name map, a lookup table) is not script and is skipped.
 COLUMNS = {"id": "id", "jp": "jp", "en": "en", "max": "max", "speaker": "speaker", "box": "box", "dup": "dup"}
 
-_KEY = {}  # id(entry) -> id, or file:id when the id repeats across script files (set by docs, read by entry_key)
+_KEY = {}  # id(entry) -> (entry, its key): id, or file:id when the id repeats across script files; holding the
+# entry keeps its id from being reused by another dict
 
 
 def docs():
@@ -72,7 +78,7 @@ def docs():
     files = Counter(i for _, i in {(p.stem, e["id"]) for p, _, es in loaded for e in es})  # files each id is in
     for path, doc, entries in loaded:
         for e in entries:
-            _KEY[id(e)] = f"{path.stem}:{e['id']}" if files[e["id"]] > 1 else e["id"]
+            _KEY[id(e)] = (e, f"{path.stem}:{e['id']}" if files[e["id"]] > 1 else e["id"])
     yield from loaded
 
 
@@ -87,8 +93,9 @@ def write_doc(path, doc):
 
 
 def needs_english(entry):
-    """Empty JP isn't "untranslated": it would be re-queued forever. Add this game's non-text kinds here."""
-    return bool(entry.get("jp")) and not entry.get("en")
+    """Only JP holding Japanese is "untranslated": codes and blanks ("[color][var][end]", 40 rows in tybo) or text
+    already in English ("THE END") would be re-queued forever and fail lint. Add this game's non-text kinds here."""
+    return bool(JAPANESE.search(TOKEN.sub("", entry.get("jp") or ""))) and not entry.get("en")
 
 
 def group_of(entry):
@@ -100,7 +107,8 @@ def entry_key(entry):
     """id; id@addr when the extractor records one; file:id when the id repeats across script files."""
     if "addr" in entry:
         return f"{entry['id']}@{entry['addr']}"
-    return _KEY.get(id(entry), entry["id"])
+    known = _KEY.get(id(entry))
+    return known[1] if known and known[0] is entry else entry["id"]
 
 
 def limit_label(entry):
@@ -197,19 +205,21 @@ def problems(entry, en, terms):
         out.append("Japanese left in the English")
     if bad := sorted({c for c in plain if not encodable(c) and c != "\n" and not JAPANESE.match(c)}):
         out.append(f"unencodable characters {bad}")
-    for side, cut in (("leading", str.lstrip), ("trailing", str.rstrip)):
-        if (cut(jp, BLANK) != jp) != (cut(en, BLANK) != en):
+    padded = [TOKEN.sub(lambda m: " " if m[0] in PADS else m[0], t) for t in (jp, en)]
+    # PADS count only as leading: a centring pad code; trailing pads of a fixed-width field are the build's job
+    for side, cut, (j, e) in (("leading", str.lstrip, padded), ("trailing", str.rstrip, (jp, en))):
+        if cut(j, BLANK) != j and cut(e, BLANK) == e:  # a pad the layout needs was lost; an added one centres
             out.append(f"{side} blank differs from the JP")
     if re.search(r"\\u[0-9a-fA-F]{4}", en) or "\t" in en:
         out.append("escape sequence or tab in the English")
-    want = Counter(t.lower() for t in TOKEN.findall(jp) if t not in FREE | {NEWLINE})  # [color 0f] == [color 0F]
-    have = Counter(t.lower() for t in TOKEN.findall(en) if t not in FREE | {NEWLINE})
+    want = Counter(t.lower() for t in TOKEN.findall(jp) if not free(t))  # [color 0f] == [color 0F]
+    have = Counter(t.lower() for t in TOKEN.findall(en) if not free(t))
     if want != have:
         out.append(f"control codes differ: JP {dict(want)} EN {dict(have)}")
     if re.search(VARIABLE + r"(st|nd|rd|th)\b", en):
         out.append('ordinal suffix after a variable (write "No. [var]")')
     jp_plain = TOKEN.sub("", jp)
-    en_terms = " ".join(TOKEN.sub(lambda m: " " if m[0] in FREE else m[0], en).replace(NEWLINE, " ").split()).lower()
+    en_terms = " ".join(TOKEN.sub(lambda m: " " if free(m[0]) else m[0], en).replace(NEWLINE, " ").split()).lower()
     for jps, ens, avoid in terms:
         if any(has_term(jp_plain, j) for j in jps) and not any(" ".join(e.split()).lower() in en_terms for e in ens):
             out.append(f"glossary: {jps[0]} -> {ens[0]}")
@@ -217,22 +227,28 @@ def problems(entry, en, terms):
     for jp_form, en_form in HONORIFICS.items():
         if jp_form in jp_plain and en_form.lower() not in en.lower():
             out.append(f"honorific {jp_form} needs {en_form}")
+    if entry.get("box") in LISTS and len(lines(en)) != len(lines(jp)):  # a reflow joined records: blank rows in game
+        out.append(f"list has {len(lines(en))} lines, JP {len(lines(jp))}")
+        return out + width_problems(entry, en)
     return out + width_problems(entry, en) + stub(en, jp)
+
+
+def free(token):
+    return token == NEWLINE or token in FREE or token in PADS or any(f.endswith(":") and token.startswith(f) for f in FREE)
 
 
 def stub(en, jp=""):
     """An orphaned last word of a wrapped paragraph ("vũ / trụ."). Not one: a line holding a variable (it draws a
-    name or number), punctuation only ("...."), a line after a finished sentence, a short cry ("Huh?", "GO!!"), or a
-    fixed layout whose JP last line is as short ("Attack / up")."""
+    name or number), punctuation only ("...."), a line after a finished sentence, one not starting lowercase (a cry
+    "Huh?", a name, a line under a speaker label), or a fixed layout whose JP last line is as short ("Attack / up")."""
     shown = [line.strip() for line in lines(re.sub(VARIABLE, "\0", en)) if line.strip()]
     if len(shown) < 2 or len(shown[-1]) >= STUB:
         return []
     jp_shown = [line.strip(BLANK) for line in lines(jp) if line.strip(BLANK)]
-    if len(jp_shown) > 1 and len(jp_shown[-1]) < STUB:
+    if len(jp_shown) > 1 and len(jp_shown[-1]) <= STUB:
         return []
     last, prev = shown[-1], shown[-2]
-    if "\0" in last or not re.search(r"\w", last) or prev[-1] in ".!?…‼:" or \
-            (last[0].isupper() and last[-1] in "!?‼"):
+    if "\0" in last or not re.search(r"\w", last) or prev[-1] in ".!?…‼:" or not last[0].islower():
         return []
     return [f"stub last line {last!r}"]
 
@@ -407,14 +423,15 @@ def chapters(synopsis, out):
     return 1 if lost or not written else 0
 
 
-def fit(text, box=None):
-    """Dry run for translators: width per line against the limit of an entry in that box."""
-    entry = next((e for e in index().values() if e.get("box") == box), None) if box else {}
+def fit(text, box=None, key=None):
+    """Dry run for translators: width per line against the limit of an entry in that box; with key, that entry's
+    own limit and every check problems() runs (codes, glossary, stub against its JP), as check would see it."""
+    entry = index().get(key) if key else next((e for e in index().values() if e.get("box") == box), None) if box else {}
     if entry is None:
-        sys.exit(f"no entry has box {box!r}")
+        sys.exit(f"no entry {key!r}" if key else f"no entry has box {box!r}")
     for line in lines(text):
         print(f"{width(line, entry):5}  {line}")
-    bad = width_problems(entry, text) + stub(text)
+    bad = problems(entry, text, glossary()) if key else width_problems(entry, text) + stub(text)
     print(f"limit {entry.get('max') or 'none'}: " + ("; ".join(bad) or "OK"))
     return 1 if bad else 0
 
@@ -465,8 +482,8 @@ def main(argv):
     if cmd == "terms":
         return terms()
     if cmd == "fit":
-        box = opt(args, "--box")
-        return fit(" ".join(args), box)
+        box, key = opt(args, "--box"), opt(args, "--id")
+        return fit(" ".join(args), box, key)
     if cmd == "chapters":
         return chapters(ROOT / opt(args, "--synopsis", "docs/synopsis.md"), ROOT / opt(args, "--out", "work/qa/story/chapters"))
     if cmd == "pairs":
@@ -474,6 +491,21 @@ def main(argv):
         if not out or not args:
             sys.exit(__doc__)
         return pairs(args, ROOT / out, lang2)
+    if cmd == "fix":  # a reviewer's corrections across batches: merge takes only whole batches
+        dry = "--dry" in args
+        names = [a for a in args if a != "--dry"]
+        if len(names) != 1:
+            sys.exit(__doc__)
+        rows = [(r[0], "\t".join(r[1:])) for r in read_tsv(ROOT / names[0])]
+        entries, terms_ = index(), glossary()
+        bad = [f"{i}: {p}: {en!r}" for i, en in rows
+               for p in (problems(entries[i], en, terms_) if i in entries else ["unknown id"])]
+        print(f"{names[0]}: " + ("OK" if not bad else f"{len(bad)} problems"))
+        for line in bad:
+            print("  " + line)
+        if not bad and not dry:
+            merge(dict(rows), True)
+        return 1 if bad else 0
     overwrite = "--overwrite" in args
     names = [a for a in args if a != "--overwrite"]
     entries, terms_ = index(), glossary()

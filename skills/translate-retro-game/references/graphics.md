@@ -16,7 +16,7 @@ A tour only sees what it visits, so also run a **static sweep**: `tiles.py sweep
 
 1. **Dump the video state** on the screen: `emu.py ... --script $SKILL/scripts/lua/probes/ppudump.lua --var DUMP_AT=<frame>` (or `L.dump_ppu("title")` from your own hook) writes `title.vram.bin`, `.pal.bin`, `.oam.bin` (layouts: `emulator-qa.md` §Hooks). `snes_dmalog.lua` shows which ROM or WRAM source fed the tiles.
 2. **Render it:** `tiles.py render` (format from the layer; SNES BG mode gives the bpp), `tiles.py map` for a BG layer as the screen shows it; sprites: OAM tile numbers. Look at the render, not the emulator shot, to see which tiles carry the text. NDS: files come in groups (RGCN tiles, RLCN palette, RCSN screen, RECN cells), the palette may be shared or come after the tiles; an RGCN with the linear flag (0x101) is row-major, not 8×8 tiles, and sprite sheets often ship a tiled and a linear twin: edit both.
-3. **Match it to the ROM:** `vramfind.py` (unflipped tiles only). Confirm with two or more distinct tiles: a repeated tile matches its first copy. No raw match ⇒ decompress every block you can (`docs/re/` compression notes) and pass the directory. Still nothing ⇒ drawn at runtime from the font: text work, not graphics.
+3. **Match it to the ROM:** `vramfind.py` (unflipped tiles only). Confirm with two or more distinct tiles: a repeated tile matches its first copy. No raw match ⇒ decompress every block you can (`docs/re/` compression notes) and pass the directory. Still nothing ⇒ drawn at runtime from the font: text work, not graphics. Labels can also be records of tile numbers into a small sheet (`W H tile..`), which relative search misses: search the ROM for the BG map's tile run (or brute-scan code banks for W H + tiles in the sheet's range), then log the blit.
 4. **Confirm before editing:** `vramfind.py VRAM SRC.. --poison DIR` writes one copy per matched run filled with 0xFF; boot each (a block goes back through the build first) and shoot the screen. The copy whose text breaks is the source.
 
 ## Edit and re-import
@@ -31,6 +31,7 @@ A tour only sees what it visits, so also run a **static sweep**: `tiles.py sweep
 - **Change only what you meant to:** `rectcover.py ORIG.png x,y,w,h.. --new EN.png` fails on any pixel changed outside the declared rects (lost logo art, rings round the text).
 - **Preview under every palette** that uses the image: a selected/highlighted state uses another palette, and a stroke invisible in the normal one can show as a strike-through.
 - **Glyphs use the font's colour indices:** new text tiles take the ink and shadow indices of the ROM font they sit beside.
+- **Glyph sets look like strings:** "PLAYERSCT" drawn one letter per cell, with a tilemap picking cells (PLAYER SELECT reuses E and L), showed junk once a VWF packed it. Keep one glyph per cell for strings whose letters a nearby tilemap reuses.
 
 ## Lettering (redrawn labels, logos, banners)
 

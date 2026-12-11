@@ -121,6 +121,55 @@ class DrawLog(unittest.TestCase):
                     "--var", "PTR='dbr:y'", "--var", "EOS=0xFF", "--var", "JUMP='F3=00'")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertRegex(Path(d, "out/log.txt").read_text(), r"TEXT 9000 f\d+ 414243\n")
+            # tybo's $C2:1421 is called once per character: log the string once, not once per position
+            rom[5:20] = bytes.fromhex("A000902200A000C8C00390D0F680FE")  # ldy#$9000 loop: jsl$00A000 iny cpy#$9003 bne bra*
+            rom[0x1000:0x1004] = bytes.fromhex("414243FF")
+            Path(d, "t.sfc").write_bytes(rom)
+            r = run(SCRIPTS / "emu.py", f"{d}/t.sfc", "--out", f"{d}/out2", "--frames", "30",
+                    "--script", SCRIPTS / "lua/probes/drawlog.lua", "--var", "DRAW_PC=0x00A000",
+                    "--var", "PTR='dbr:y'", "--var", "EOS=0xFF")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(re.findall(r"TEXT \S+", Path(d, "out2/log.txt").read_text()), ["TEXT 9000"])
+
+    @unittest.skipUnless(os.environ.get("MESEN"), "set MESEN to a Mesen.exe to run hooks on a tiny ROM")
+    def test_mesen_hooks_catch_mirrors_and_mash_drifts(self):
+        # tybo: $C2 code ran as $82 (hooks never fired), WRAM writes came back as 0xFCA000, L.safe dropped the
+        # write callback's return, a fixed-period --mash missed every press, ppudump died on a --route-only run
+        rom = bytearray(0x10000)  # HiROM: file = $C0:0000-FFFF; $00/$40/$80:8000-FFFF mirror its upper half
+        rom[0x8000:0x801D] = bytes.fromhex("7818FBC230A981008D0042A934128D80048F00A07EAF0090005C3080C0")
+        # sei clc xce rep#$30 lda#$0081 sta$4200 (NMI, joypad) lda#$1234 sta$0480 sta$7EA000 lda$009000 jml$C08030
+        rom[0x8030:0x803E] = bytes.fromhex("AF0090C0F48282ABAB8D800480FE")  # lda$C09000 pea$8282 plb plb sta$0480 bra*
+        rom[0x8060] = 0x40  # rti
+        rom[0xFFC0:0xFFD8] = b"MIRROR TEST".ljust(21) + b"\x21\x00\x06"
+        rom[0xFFEA:0xFFEC] = (0x8060).to_bytes(2, "little")
+        rom[0xFFFC:0xFFFE] = (0x8000).to_bytes(2, "little")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "t.sfc").write_bytes(rom)
+            Path(d, "inc.lua").write_text('''
+local function log(tag) return function(a) L.log(string.format("%s pc=%06X a=%06X", tag, L.pc(), a)) end end
+L.on_exec(0xC08000, 0xC08000, log("x"))
+L.on_exec(0x008030, 0x008030, log("x"))
+L.on_read(0xC09000, 0xC09000, log("r"))
+L.on_write(0x7EA000, 0x7EA000, log("w"))
+L.on_write(0x7E0480, 0x7E0480, function(a) log("w")(a) return 0x77 end)
+L.on_frame(function(f) if emu.read(0x4218, emu.memType.snesMemory) & 0x80 ~= 0 then L.log("A " .. f) end
+  if f == 59 then L.log(string.format("ram480=%02X", emu.read(0x480, emu.memType.snesWorkRam))) end end)
+''')
+            Path(d, "p.lua").write_text('dofile(ROOT .. "inc.lua")')
+            r = subprocess.run([sys.executable, "-X", "utf8", SCRIPTS / "emu.py", "t.sfc", "--out", "out", "--frames", "60",
+                                "--mash", "8", "--mash-hold", "1", "--script", "p.lua"], cwd=d, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            log = Path(d, "out/log.txt").read_text()
+            self.assertEqual(re.findall(r"^[xrw] .*", log, re.M), [
+                "x pc=008000 a=C08000", "w pc=008011 a=7E0480", "w pc=008015 a=7EA000", "r pc=008019 a=C09000",
+                "x pc=C08030 a=008030", "r pc=C08034 a=C09000", "w pc=C0803C a=7E0480"])
+            self.assertIn("ram480=77", log)
+            presses = [int(f) for f in re.findall(r"^A (\d+)", log, re.M)]
+            self.assertGreater(len({b - a for a, b in zip(presses, presses[1:])}), 1, presses)
+            r = run(SCRIPTS / "emu.py", f"{d}/t.sfc", "--out", f"{d}/route", "--route-str", "5 -",
+                    "--script", SCRIPTS / "lua/probes/ppudump.lua")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(list(Path(d, "route").glob("ppu_*.vram.bin")))
 
 
 class Widest(unittest.TestCase):
@@ -147,6 +196,12 @@ class Bps(unittest.TestCase):
     def test_moved_original_data_is_source_copied_not_shipped(self):
         r = run(SCRIPTS / "bps.py", "--selftest")  # tybo: relocated text banks once put 92 KB of ROM in the patch
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_selftests(self):  # tybo: guard blocked `&& git commit` on a later line; sheet --crop outside the frame;
+        # qa_gate init --glob took frame dirs; jp_left needed ~1300 --range args; textcover lost old builds' sweeps
+        for script in ("hooks/guard_bash.py", "sheet.py", "qa_gate.py", "jp_left.py", "textcover.py"):
+            r = run(SCRIPTS / script, "--selftest")
+            self.assertEqual(r.returncode, 0, script + r.stderr)
 
 
 class Help(unittest.TestCase):

@@ -1,4 +1,4 @@
--- Mesen2 / MesenCE (SNES, GBA) driver library. emu.py prepends globals: SYSTEM, OUT, ERRFILE, ROUTE, FRAMES,
+-- Mesen2 / MesenCE (SNES, GBA) driver library. emu.py prepends globals: SYSTEM, OUT, ROOT, ERRFILE, ROUTE, FRAMES,
 -- SHOT_EVERY, SHOTS, STATE_IN, STATE_OUT, STATE_EVERY, MASH, MASH_KEY. A user script (--script) is appended after
 -- the driver and may use L.*.
 L = { frame = 0 }
@@ -29,26 +29,26 @@ function L.fail(msg)
   emu.stop(2)
 end
 -- Mesen swallows Lua errors and idles until timeout: wrap every callback so errors stop the run with exit 2.
-function L.safe(fn) return function(...) local ok, e = pcall(fn, ...); if not ok then L.fail(e) end end end
--- CPU address -> file offset (memory callbacks report CPU addresses). SNES LoROM; HiROM: a & 0x3FFFFF.
-function L.rom_off(a) return gba and (a & 0x1FFFFFF) or (((a & 0x7F0000) >> 1) | (a & 0x7FFF)) end
--- Callbacks match the CPU address actually used, and code runs in either bank mirror ($00-$3F/$80-$BF,
--- $40-$7D/$C0-$FF), so a range inside one half is also hooked at addr ^ $800000. WRAM ($7E0000-$7FFFFF) is
--- hooked as work RAM instead, which also catches the $00-$3F:0000-1FFF mirror most code uses for low WRAM.
--- GBA: plain CPU addresses (ROM 0x08000000, EWRAM 0x02000000, IWRAM 0x03000000).
+-- Return values pass through: a read/write callback that returns a number replaces the value.
+local function pass(ok, ...) if not ok then L.fail(...) return end return ... end
+function L.safe(fn) return function(...) return pass(pcall(fn, ...)) end end
+-- CPU address -> file offset, any SNES mapping (LoROM, HiROM, ExHiROM); GBA strips the ROM base.
+function L.rom_off(a) return gba and (a & 0x1FFFFFF) or emu.convertAddress(a, cpuMem).address end
+-- SNES ROM, WRAM, SRAM and I/O ranges are hooked on the memory itself, so every bank mirror fires: games run $C2
+-- code through $82 or $02 and reach low WRAM and I/O from any system bank. Mesen hands the callback the CPU
+-- address used ($82:0480 for $7E:0480); fn gets it back inside lo..hi. GBA: plain CPU addresses (ROM 0x08000000,
+-- EWRAM 0x02000000, IWRAM 0x03000000).
+local ABS = gba and {} or { [emu.memType.snesPrgRom] = true, [emu.memType.snesWorkRam] = true,
+  [emu.memType.snesSaveRam] = true, [emu.memType.snesRegister] = true }
 local function hook(kind, lo, hi, fn)
   local cb = L.safe(fn)
-  if gba then return emu.addMemoryCallback(cb, kind, lo, hi, snes, cpuMem) end
-  if lo >= 0x7E0000 and hi <= 0x7FFFFF and kind ~= emu.callbackType.exec then
-    return emu.addMemoryCallback(function(a, v) return cb(a + 0x7E0000, v) end, kind, lo - 0x7E0000,
-      hi - 0x7E0000, snes, emu.memType.snesWorkRam)
+  local a, b = emu.convertAddress(lo, cpuMem), emu.convertAddress(hi, cpuMem)
+  if a.address >= 0 and ABS[a.memType] and b.memType == a.memType and b.address - a.address == hi - lo then
+    return emu.addMemoryCallback(function(x, v)
+      return cb(lo + emu.convertAddress(x, cpuMem).address - a.address, v)
+    end, kind, a.address, b.address, snes, a.memType)
   end
-  local id = emu.addMemoryCallback(cb, kind, lo, hi, snes, cpuMem)
-  local bank = lo >> 16
-  if lo >> 23 == hi >> 23 and (bank & 0x7F) < 0x7E then
-    emu.addMemoryCallback(cb, kind, lo ~ 0x800000, hi ~ 0x800000, snes, cpuMem)
-  end
-  return id
+  return emu.addMemoryCallback(cb, kind, lo, hi, snes, cpuMem)
 end
 function L.on_exec(lo, hi, fn) return hook(emu.callbackType.exec, lo, hi, fn) end
 function L.on_read(lo, hi, fn) return hook(emu.callbackType.read, lo, hi, fn) end   -- fn(addr, value)
@@ -131,10 +131,17 @@ function L.load_route(path)
   end
 end
 function L.route_done() return #queue == 0 end
+-- --mash gaps cycle MASH..MASH+3 frames: a fixed period stayed out of phase with a prompt that samples input every
+-- 10 frames and missed every press (tybo, --mash 30).
+local mashAt, mashN = -math.huge, 0
+local function mashing(n)
+  if n - mashAt >= MASH + mashN % 4 then mashAt, mashN = n, mashN + 1 end
+  return n - mashAt < (MASH_HOLD or 6)
+end
 emu.addEventCallback(L.safe(function()
   local q = queue[1]
   if q then emu.setInput(q.buttons, 0)
-  elseif (MASH or 0) > 0 and L.frame % MASH < (MASH_HOLD or 6) then emu.setInput({ [MASH_KEY or "a"] = true }, 0) end
+  elseif (MASH or 0) > 0 and mashing(L.frame) then emu.setInput({ [MASH_KEY or "a"] = true }, 0) end
 end), emu.eventType.inputPolled)
 
 local frameFns = {}

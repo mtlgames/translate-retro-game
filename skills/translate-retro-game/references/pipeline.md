@@ -50,7 +50,7 @@ Read only the section you are in.
 
 ## Identity build
 
-Unpack → repack with no edits → compare bytes. Make this the first test in the repo and keep it green forever. It proves the compressor, the pointer writer and the image rebuilder before any English exists. Typical forms: an ISO sha1 test for a disc, a byte-identical archive (PAK/NARC) repack, `make verify` printing "identical", a `roundtrip` command over every text block.
+Unpack → repack with no edits → compare bytes. Make this the first test in the repo and keep it green forever. It proves the compressor, the pointer writer and the image rebuilder before any English exists. Typical forms: an ISO sha1 test for a disc, a byte-identical archive (PAK/NARC) repack, `make verify` printing "identical", a `roundtrip` command over every text block. For LZ, try plain greedy longest-nearest matching before settling for decompress-equal (it matched all 749 blocks of one game; `bytes.rfind` packs 2.7 MB in 4 s); exact output may still need never-read look-ahead bytes copied from the dump, and gaps between blocks can hold data.
 
 ## Extract
 
@@ -62,6 +62,7 @@ Unpack → repack with no edits → compare bytes. Make this the first test in t
   - An unknown control code must not end a string: decode it as `[XX]` and keep going, then check the next bytes still decode. Strings silently cut at the first unknown code left the rest Japanese.
   - Punctuation-only lines (`……`, `！！！`, `・・・！`) are text: the game draws them in Japanese punctuation. Filters that skip lines starting with punctuation left 170 of them in one game.
   - Don't assume pointer alignment: an extractor that took only 4-aligned pointers skipped event messages at 2-aligned offsets.
+  - Strings glued to data with no terminator (name lists, records ending in a name) slip past a clean-kana filter, and a scan that skipped "covered" ranges hid a whole text range. Scan the data pieces and every unpacked block too, unmasked, for kana runs and each known name's bytes (with its pads): a scan of text blocks only missed fixed-width name fields in 142 LZ data blocks and a second hero table.
   - Code can reach strings with no pointer of their own: base + immediate (`adds rX,#imm`, a literal offset added to a table base), or glyph codes built as instruction immediates (`LDA #tile` / `STA buf,x` chains; `mov rX,#code` before a store). The marker build shows these as the Japanese that stays; grep code for the codes as immediates.
 - **Leading and trailing spaces are part of the text.** A fullwidth `　` indent made room for a cursor (the English sat under it), and a trailing space joined "Level rose to " to a number. Parsers must not strip, and the lint checks that EN keeps every leading/trailing blank the JP has.
 - **Space-padded fixed-length strings** (names, item fields) get re-padded to their length on insert; the game may compare or centre them by length.
@@ -99,7 +100,7 @@ Variants to cover:
 - name tag (also try the longest glossary name);
 - narration;
 - choices;
-- the last line, where the page-wait arrow takes space;
+- the last line, where the page-wait arrow takes space (a VWF that keeps the cell cursor drew it over a half-filled cell, "(en▼": test a short line ending mid-cell before a page code too);
 - menus, labels, item and skill names;
 - detail views opened from a list (a mail, a quest, an item or card description, a log entry): each is its own box.
 
@@ -130,7 +131,7 @@ Wire all of these into the one-command check (Step 0) so the pre-commit hook run
 - **Tests build their own ROM.** Build into a temp path inside the test (a module-scope fixture per language) instead of reading `build/*.sfc`: a stale artifact passes while the source is broken, and a missing one makes the test skip silently.
 - **Keep output quiet.** Print errors and a count, and roll known-OK warnings into one summary line: thousands of warnings get grepped away, real ones included.
 - **ROM-level checks:**
-  - `scripts/romdiff.py` with an allowed-ranges file: nothing written outside text banks, pointer slots and free space. This catches writes that wipe flag bytes or graphics.
+  - `scripts/romdiff.py` with an allowed-ranges file: nothing written outside text banks, pointer slots and free space. This catches writes that wipe flag bytes or graphics. Asm hook ranges come from the asm: assemble it onto an all-00 and an all-FF image and allow every byte either run changed.
   - **Log every write with the bytes it expects to replace** and pass the log as `romdiff.py ORIG NEW --writes build/writes.txt`. It then also fails when the original doesn't hold the expected bytes (wrong revision, stale address, a shift computed on an already-patched buffer), when a later write overwrote an earlier one, when two writes overlap, and when a changed byte has no write behind it. Route every write through one function, checksum and pointer fixes included:
     ```python
     def put(rom, off, data, by, orig=ORIG, log=WRITES):   # ORIG: the clean original's bytes, never the work buffer
@@ -176,6 +177,9 @@ Check for these before handing a build over:
 - Japanese reached a player through a green release gate three ways in one game: a byte-phase script misread as data, a known-runs list that whitelisted runs by region, and post-map screens no scene reached. See §Checks (blind spots, known-runs list) and `emulator-qa.md` §Text coverage (flow checklist).
 - A box line fit with every value but the longest name, then overlapped when a player picked that name. Lint rows with variables at their longest value (§Checks).
 - A format string sized for a Japanese label (`%s    %02d:%02d`, a 3-tile label) shifted the rest of the row: pad the English label to the same tile count, or change the format.
+- An encoder that dropped empty lines changed the box height the game blits, so an old line stayed on screen: keep the source's line count.
+- A string's end taken from its last byte (`FF`) ran into the next string when `FF` was a code argument (`{speed:FF}`): find the end from the decoded text's end code.
+- "Free" RAM picked from dumps where it never changed was a buffer tail the game refills with the same bytes: upload records there crashed at random. Prove free RAM with a write watch (`watch.lua --var SPAN=1`) on the original across the whole scene tour.
 
 Tool-side pitfalls:
 - JSON written on Windows got CRLF and churned every diff: open writers with `newline='\n'`.
@@ -200,7 +204,7 @@ When an older fan patch exists and the user wants to build on it:
 - **README** (the repo's `README.md`, filled in from the template, and the zip's):
   - a "Translation status" table (template has it): each part of the game (dialogue, menus, graphics, name entry, songs/credits) and whether it is translated or left in Japanese, from `jp_left.py` and `docs/status.md`, not memory;
   - base ROM name, size, CRC32/MD5/SHA-1 (No-Intro name for carts, Redump link for discs);
-  - patched CRC32;
+  - patched CRC32 (in the zip's README, write `{BASE}` / `{PATCHED}` / `{VERSION}`: `release.py` fills them per version);
   - which emulator it was tested in;
   - a cold-boot note;
   - known issues, credits (respect prior patch authors), AI-assistance disclosure;

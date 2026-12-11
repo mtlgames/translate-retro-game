@@ -5,7 +5,8 @@
                      [--sav-flag ADDR=VAL]]
 
 SCENES.tsv: "scene<TAB>addr=val" per line, both hex (7E1F80=03; "#" comments): the RAM byte that equals val once the scene is reached
-(ch3_castle<TAB>0x7E0F12=0x03). Each scene is its own cold boot: emu.py --script WARP (assets/warp.lua.template)
+(ch3_castle<TAB>0x7E0F12=0x03), then optionally the scene's own run length in frames (tybo's ran 900 to 32000: one
+--frames left the title in its attract demo and cut the ending short). Each scene is its own cold boot: emu.py --script WARP (assets/warp.lua.template)
 --var SCENE='<scene>' SCENE_FLAG=addr SCENE_VAL=val --frames N --smoke. WARP logs SCENE_OK/SCENE_FAIL whenever the
 flag check flips; a scene passes when the last of those is SCENE_OK and the final frame isn't blank. A pass writes
 OUT/<scene>.<state ext> (the state at the last frame) and OUT/<scene>.png (its proof shot); a miss writes no state.
@@ -46,10 +47,12 @@ def read_scenes(path):
         line = line.split("#")[0].strip()
         if line:
             try:
-                name, f = line.split()
-                rows.append((name, *flag(f)))
+                name, f, *n = line.split()
+                if len(n) > 1:
+                    raise ValueError
+                rows.append((name, *flag(f), int(n[0]) if n else None))
             except ValueError:
-                sys.exit(f"{path}: bad line {line!r}: want scene<TAB>addr=val")
+                sys.exit(f"{path}: bad line {line!r}: want scene<TAB>addr=val[<TAB>frames]")
     return rows
 
 
@@ -74,11 +77,11 @@ def why(rc, text, out, want_flag=True):
 
 
 def regen(a, ext, row):
-    name, addr, val = row
+    name, addr, val, frames = row
     out = os.path.join(a.out, "_run", name)
     state = os.path.join(out, f"{name}.{ext}")
     rc, text = emu_run(a.rom, out, "--script", a.warp, "--var", f"SCENE={emu.lua_value(name)}",
-                       "--var", f"SCENE_FLAG={addr}", "--var", f"SCENE_VAL={val}", "--frames", str(a.frames),
+                       "--var", f"SCENE_FLAG={addr}", "--var", f"SCENE_VAL={val}", "--frames", str(frames or a.frames),
                        "--state-out", state, "--smoke", *[x for v in a.var or [] for x in ("--var", v)])
     miss = why(rc, text, out) or (None if os.path.exists(state) else "no state written")
     if miss:
@@ -106,7 +109,7 @@ def main(argv=None):
     ap.add_argument("--warp", required=True, help="the project's warp script (from assets/warp.lua.template)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--jobs", type=int, default=1, help="parallel emu.py runs (stock DeSmuME: 1)")
-    ap.add_argument("--frames", type=int, default=1800, help="frames per run; the state is saved at the last one")
+    ap.add_argument("--frames", type=int, default=1800, help="frames per run for scenes without their own; the state is saved at the last one")
     ap.add_argument("--var", action="append", help="NAME=LUA passed to every run (GOD=1, NOENC=1, FAST=1)")
     ap.add_argument("--sav-cases", help="glob of edited saves to boot-check")
     ap.add_argument("--sav-route", help="route that loads the save in game (title > Continue > slot)")

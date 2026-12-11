@@ -101,7 +101,10 @@ def setup(repo, check=None, rom=None, claude=False, hooks=False, skill_path=None
     if rom:
         rom_path = (repo / rom).resolve()
         rel = os.path.relpath(rom_path, repo).replace("\\", "/")
-        write(repo / "rom.sha1", f"{hashlib.sha1(rom_path.read_bytes()).hexdigest()}  {rel}\n".encode(), changes)
+        pins = repo / "rom.sha1"
+        head = [l for l in pins.read_text(encoding="utf-8").splitlines() if l.startswith("#")] if pins.exists() else []
+        line = f"{hashlib.sha1(rom_path.read_bytes()).hexdigest()}  {rel}"
+        write(pins, "".join(l + "\n" for l in head + [line]).encode(), changes)  # keep the template's comment
 
     if claude or hooks:
         if hooks and not skill_path:

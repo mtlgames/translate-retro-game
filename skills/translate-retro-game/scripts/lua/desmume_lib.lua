@@ -100,6 +100,11 @@ function L.load_route(path)
   end
 end
 function L.route_done() return #queue == 0 end
+local mashAt, mashN = -math.huge, 0  -- gaps cycle MASH..MASH+3: a fixed period can alias with the game's input poll
+local function mashing(n)
+  if n - mashAt >= MASH + mashN % 4 then mashAt, mashN = n, mashN + 1 end
+  return n - mashAt < (MASH_HOLD or 6)
+end
 
 local NONE = parse("-")
 local cur = NONE
@@ -131,7 +136,7 @@ emu.registerafter(L.safe(function()
     cur = q.p
     q.frames = q.frames - 1
     if q.frames <= 0 then table.remove(queue, 1) end
-  elseif (MASH or 0) > 0 and n % MASH < (MASH_HOLD or 6) then cur = parse(MASH_KEY or "a")
+  elseif (MASH or 0) > 0 and mashing(n) then cur = parse(MASH_KEY or "a")
   else cur = NONE end
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then savestate.save(string.format("%ss%06d.dst", OUT, n)) end

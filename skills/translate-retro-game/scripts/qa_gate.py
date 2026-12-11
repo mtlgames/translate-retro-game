@@ -17,7 +17,8 @@ init   adds every matching PNG under the dirs to the manifest, one "id<TAB>path<
        [--ignore GLOB..] snapshot, per build, every git-tracked file's hash, each string's English and the strings
        each scene showed (MANIFEST.snap/<build>.json; the options are kept in MANIFEST.scope for later inits).
        --new-round first moves the verdicts dir beside the manifest to archive/verdicts-<time>/, so every sheet
-       needs a fresh verdict.
+       needs a fresh verdict. --exclude GLOB.. (path under the first dir, or file name: "sheet_*.png" "*/frames/*")
+       leaves files out and drops them from the manifest; the globs are kept in MANIFEST.exclude for later inits.
 scope  prints the scenes to re-tour for the current build, with the reason: with a snapshot of the build a sheet
        ran on, a change only to text files makes stale only the scenes that showed a changed string; any other
        tracked file changed (code, font, tables, graphics) makes every sheet stale. Without one, every sheet.
@@ -103,15 +104,10 @@ def snapshot(manifest, conf):
     cover, strings = (conf.get(k) and os.path.join(root, conf[k]) for k in ("cover", "strings"))
     if cover and strings and os.path.exists(strings):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        from textcover import TEXT, read_rows
+        import textcover
         mask = int(str(conf.get("mask") or "0xFFFFFFFF"), 0)
-        at = {}
-        for r in read_rows(strings):
-            at.setdefault(int(r[1], 16) & mask, []).append(r[0])
-        for log in glob.glob(os.path.join(cover, "**", "log.txt"), recursive=True):
-            scene = os.path.relpath(log, cover).replace("\\", "/").split("/")[0]
-            with open(log, encoding="utf-8", errors="replace") as f:
-                ids = {i for a in TEXT.findall(f.read()) for i in at.get(int(a, 16) & mask, [])}
+        for run, ids in textcover.shown(cover, textcover.load(strings, mask), mask).items():
+            scene = os.path.relpath(run, cover).replace("\\", "/").split("/")[0]
             shown[scene] = sorted(set(shown.get(scene, [])) | ids)
     return {"files": files, "text": text, "shown": shown}
 
@@ -217,7 +213,7 @@ def read_verdicts(vdir):
     return out
 
 
-def init(manifest, dirs, pattern, build=None, scope=None, new_round=False):
+def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclude=()):
     vdir = os.path.join(os.path.dirname(os.path.abspath(manifest)), "verdicts")
     if new_round and os.path.isdir(vdir):
         dest = os.path.join(os.path.dirname(vdir), "archive", "verdicts-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -226,9 +222,21 @@ def init(manifest, dirs, pattern, build=None, scope=None, new_round=False):
     known = read_manifest(manifest)
     base, now = dirs[0], time.time()
     new = changed = 0
+    xfile = manifest + ".exclude"  # kept, so a later init without --exclude doesn't add them back
+    exclude = sorted(set(exclude) | set(open(xfile, encoding="utf-8").read().split() if os.path.exists(xfile) else ()))
+    if exclude:
+        os.makedirs(os.path.dirname(manifest) or ".", exist_ok=True)
+        with open(xfile, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(exclude) + "\n")
+    skip = lambda rel: any(fnmatch.fnmatch(rel, x) or fnmatch.fnmatch(rel.rsplit("/", 1)[-1], x) for x in exclude)
+    for i in [i for i, row in known.items() if skip(i + os.path.splitext(row[0])[1])]:
+        del known[i]
+        print(f"--exclude: dropped {i}")
     for d in dirs:
         for p in sorted(glob.glob(os.path.join(d, "**", pattern), recursive=True)):
             i = os.path.splitext(os.path.relpath(p, base))[0].replace("\\", "/")
+            if skip(i + os.path.splitext(p)[1]):
+                continue
             if i not in known:
                 known[i] = [p, "", 0.0, ""]
                 new += 1
@@ -421,6 +429,14 @@ def _selftest():
         assert check(man, vd) == 0  # a rebuild from the same source passes
         os.remove(rom)
         assert check(man, vd) == 1
+        put(os.path.join(tour, "sheet_2.png"), b"page 2")  # tybo: --glob "*.png" took sheet pages and frame dirs
+        os.makedirs(os.path.join(tour, "s01", "frames"))
+        put(os.path.join(tour, "s01", "frames", "f000001.png"), b"f")
+        init(man, [tour], "*.png")
+        assert "s01/frames/f000001" in read_manifest(man)
+        init(man, [tour], "*.png", exclude=["sheet_*.png", "*/frames/*"])
+        init(man, [tour], "*.png")
+        assert sorted(read_manifest(man)) == ["s01/sheet", "s02_sheet"]
     _selftest_scope()
     print("selftest ok")
 
@@ -488,6 +504,7 @@ def main(argv=None):
     ap.add_argument("--polish", help="check: fail on unticked lines; verdict: append Minor findings (docs/polish.md)")
     ap.add_argument("--new-round", action="store_true", help="init: archive the verdicts dir beside the manifest")
     ap.add_argument("--glob", default="*sheet*.png")
+    ap.add_argument("--exclude", nargs="+", help="init: globs (path under the first dir, or file name) to leave out")
     ap.add_argument("--size", type=int, default=30)
     ap.add_argument("--out-dir", help="todo: write unique chunk_<round>_NNN.txt files containing id<TAB>path")
     ap.add_argument("--build", help="init: the ROM or disc image the tour ran on")
@@ -505,7 +522,8 @@ def main(argv=None):
         root = git_root(a.manifest) or os.getcwd()  # stored relative to the repo, read back from there
         for k in ("export", "cover", "strings"):
             conf[k] = conf[k] and os.path.relpath(os.path.abspath(conf[k]), root).replace("\\", "/")
-        return init(a.manifest, a.paths, a.glob, a.build, conf if any(conf.values()) else None, a.new_round)
+        return init(a.manifest, a.paths, a.glob, a.build, conf if any(conf.values()) else None, a.new_round,
+                    a.exclude or ())
     if a.cmd == "scope":
         return scope(a.manifest)
     if a.cmd == "waive":

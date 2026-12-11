@@ -6,7 +6,7 @@ Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/
 docs/polish.md all ticked, README.md filled in, debug off, patch, re-apply to the clean original, zip (patch + README).
 Copied from the skill's assets/release.py: fill in the CONFIG section; the rest is shared.
 """
-import argparse, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile
+import argparse, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +16,8 @@ PY = [sys.executable, "-X", "utf8"]
 GAME = "Game_EN"              # release/Game_EN_v1.0.bps, release/Game_EN_v1.0.zip
 ORIGINAL = "rom/game.sfc"     # the clean dump; rom.sha1 pins it
 BUILT = "build/game_en.sfc"   # the playable patched image; stays in build/ for the user
-ZIP_README = "README.md"      # the README that goes in the zip (filled in, like the repo's)
+ZIP_README = "README.md"      # the README that goes in the zip (filled in, like the repo's); {VERSION}, {BASE},
+                              # {PATCHED} in it become the version and the original's and the build's size, CRC32, SHA-1
 XDELTA = "xdelta3"            # for discs, NDS and images over 16 MiB: path from the repo root, or on PATH;
                               # "xdelta3" also finds fetch_emu.py's tools/xdelta3/xdelta3-<version>.exe
 # Command lists run from the repo root; "{scripts}" becomes the skill's scripts/ folder. None = not filled in yet
@@ -50,6 +51,10 @@ def tour(scripts):
     if not mans:
         return "no work/qa/**/manifest.tsv: run the visual tour and story pass first"
     for m in mans:
+        rec = Path(m + ".build")  # tybo's named a frozen copy of the tour ROM, so the gate passed every later build
+        named = rec.exists() and (Path(m).parent / rec.read_text(encoding="utf-8").rstrip("\n").split("\t", 1)[-1]).resolve()
+        if named and named != (ROOT / BUILT).resolve():
+            return f"{os.path.relpath(rec, ROOT)} names {named.name}, not {BUILT}: re-run qa_gate.py init --build {BUILT}"
         if subprocess.run(PY + [f"{scripts}/qa_gate.py", "check", m, str(Path(m).parent / "verdicts")], cwd=ROOT).returncode:
             return f"qa_gate.py check fails on {os.path.relpath(m, ROOT)}"
 
@@ -87,7 +92,8 @@ def xdelta():  # Windows resolves a relative exe against the caller's cwd, not R
 
 def make_patch(scripts, out):
     orig, built = ROOT / ORIGINAL, ROOT / BUILT
-    want = (ROOT / "rom.sha1").read_text(encoding="utf-8").split()[0].lower() if (ROOT / "rom.sha1").exists() else None
+    pins = (ROOT / "rom.sha1").read_text(encoding="utf-8").splitlines() if (ROOT / "rom.sha1").exists() else []
+    want = next((l.split()[0].lower() for l in pins if l.strip() and not l.startswith("#")), None)  # skip the template's comment
     if want and hashlib.sha1(orig.read_bytes()).hexdigest() != want:
         return f"{ORIGINAL} is not the dump rom.sha1 pins"
     if patch_kind() == "bps":
@@ -111,11 +117,18 @@ def reapply(scripts, patch):
             return "the patch applied to a clean original does not reproduce the build"
 
 
-def make_zip(patch, zpath):
+def make_zip(patch, zpath, version):
+    """The README goes in with {VERSION}, {BASE} and {PATCHED} (size, CRC32, SHA-1) filled in: hand-typed values
+    went stale (tybo's README gave the 4 MiB patched ROM as 2,097,152 bytes for three releases)."""
+    def ids(p):
+        data = (ROOT / p).read_bytes()
+        return f"{len(data):,} bytes, CRC32 {zlib.crc32(data):08X}, SHA-1 {hashlib.sha1(data).hexdigest()}"
+    text = (ROOT / ZIP_README).read_text(encoding="utf-8")
+    text = text.replace("{VERSION}", version).replace("{BASE}", ids(ORIGINAL)).replace("{PATCHED}", ids(BUILT))
     mode = zipfile.ZIP_STORED if patch.suffix == ".xdelta" else zipfile.ZIP_DEFLATED  # xdelta is compressed already
     with zipfile.ZipFile(zpath, "w", mode) as z:
         z.write(patch, patch.name)
-        z.write(ROOT / ZIP_README, Path(ZIP_README).name)
+        z.writestr(Path(ZIP_README).name, text)
     print(f"{zpath.relative_to(ROOT).as_posix()}: {patch.name} + {Path(ZIP_README).name}")
 
 
@@ -152,7 +165,7 @@ def main(argv=None):
         err = step()
         if err:
             sys.exit(f"release stopped at {name}: {err}")
-    make_zip(patch, out_dir / f"{stem}.zip")
+    make_zip(patch, out_dir / f"{stem}.zip", a.version)
     if a.skip_tour:
         print("--skip-tour: the QA gate did not run, so this is not a release to ship")
 

@@ -18,6 +18,4 @@ local function dma(addr, value)
     end
   end
 end
-for bank = 0, 0x3F do  -- I/O is mirrored in every system bank; code that writes it with DB=$81 misses $00/$80
-  L.on_write(bank << 16 | 0x420B, bank << 16 | 0x420B, dma)
-end
+L.on_write(0x420B, 0x420B, dma)  -- hooks the register itself: writes through every bank mirror fire

@@ -153,6 +153,20 @@ class ScenesTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "addr=val"):
                 scenes.read_scenes(tsv)
 
+    def test_scene_frames_column(self):  # tybo: budgets 900..32000 frames; one --frames fits no scene list
+        with tempfile.TemporaryDirectory() as d:
+            tsv = os.path.join(d, "s.tsv")
+            open(tsv, "w").write("title\t7E0DDD=0\t900\nending\t7E0DDD=1D\n")
+            self.assertEqual(scenes.read_scenes(tsv), [("title", 0x7E0DDD, 0, 900), ("ending", 0x7E0DDD, 0x1D, None)])
+            seen = {}
+            def run(rom, out, *args):
+                seen[os.path.basename(out)] = args[args.index("--frames") + 1]
+                return 2, ""
+            with patch.object(scenes, "emu_run", run), patch("builtins.print"):
+                scenes.main(["regen", tsv, "--rom", "g.sfc", "--warp", "w.lua", "--out", os.path.join(d, "o"),
+                             "--frames", "21000"])
+            self.assertEqual(seen, {"title": "900", "ending": "21000"})
+
     def test_bare_hex_as_in_re_notes(self):
         self.assertEqual(scenes.flag("7E1FF0=5A"), (0x7E1FF0, 0x5A))
         self.assertEqual(scenes.flag("0x7E0F12=0x03"), (0x7E0F12, 3))

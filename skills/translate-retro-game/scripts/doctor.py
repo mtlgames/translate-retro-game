@@ -71,7 +71,7 @@ def rom_sha1(repo):
         return False, "no rom.sha1"
     bad = []
     for line in f.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+        if not line.strip() or line.startswith("#"):  # the template's rom.sha1 has a comment header
             continue
         want, name = line.split(None, 1)
         p = repo / name.lstrip("*")
@@ -117,8 +117,19 @@ def guard(repo):
         " (script only: the in-session canary proves the hook is loaded)"
 
 
+def copies(repo):
+    """tools/X.py that is an old copy of the skill's scripts/X.py: the copy keeps the bugs the skill fixed since
+    (tybo shipped three patches with original ROM data through a copied bps.py)."""
+    stale = [p.name for p in sorted((repo / "tools").glob("*.py"))
+             if (SKILL / "scripts" / p.name).exists() and p.read_bytes() != (SKILL / "scripts" / p.name).read_bytes()]
+    return not stale, (f"differ from the skill's scripts/: {', '.join(stale)} (call $SKILL/scripts/<name> instead, "
+                       "or rename a game-specific tool)" if stale else "no stale copies of skill scripts in tools/")
+
+
 def smoke(repo, cmd):
-    r = subprocess.run(cmd, shell=True, cwd=repo)
+    # Windows shell=True is cmd.exe, which leaves the documented "$(python tools/skill.py)" unexpanded: use git's sh
+    sh = git(repo, "var", "GIT_SHELL_PATH").stdout.strip() if os.name == "nt" else ""
+    r = subprocess.run([sh, "-c", cmd] if sh else cmd, shell=not sh, cwd=repo)
     return r.returncode == 0, f"exit {r.returncode}: {cmd}"
 
 
@@ -127,7 +138,7 @@ def doctor(repo, use_guard=False, smoke_cmd=None, canary="tests/test_doctor_cana
     checks = [("hooksPath", lambda: hooks_path(repo)), ("hook committed", lambda: hook_committed(repo)),
               ("hook rejects", lambda: hook_rejects(repo, canary)), ("rom.sha1", lambda: rom_sha1(repo)),
               ("skill.py", lambda: skill_py(repo)), ("instructions", lambda: instructions(repo)),
-              ("user.name", lambda: user_name(repo))]
+              ("user.name", lambda: user_name(repo)), ("skill copies", lambda: copies(repo))]
     if use_guard:
         checks.append(("guard", lambda: guard(repo)))
     if smoke_cmd:

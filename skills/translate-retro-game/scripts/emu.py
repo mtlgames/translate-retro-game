@@ -22,7 +22,8 @@ The run stops after --frames frames, or when the route ends. Writes DIR/f000120.
 is never written. --state-every N writes DIR/s<frame>.<ext> every N frames (not NDS).
 --script (repeatable) appends Lua after the driver; --var NAME=LUA sets a global first (--var WATCH_LO=0x7E1000).
 Lua API: L.on_frame(fn(n)), L.log(s), L.shot(name), L.on_exec(..), L.on_read/L.on_write(lo, hi, fn), L.pc(),
-L.dump_ppu(prefix), L.dump_ram(path), plus the emulator's own API. Ready-made probes: scripts/lua/probes/.
+L.dump_ppu(prefix), L.dump_ram(path), plus the emulator's own API; ROOT is the cwd (dofile(ROOT .. "tools/x.lua")).
+Ready-made probes: scripts/lua/probes/.
 
 Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, other = emulator failure.
 --timeout defaults to max(300, frames/50 + 60) s, frames from --frames or the route.
@@ -129,6 +130,15 @@ def mesen_state(exe, state, out):
     fixed = os.path.join(out, "_state_in.mss")
     open(fixed, "wb").write(d[:3] + ver + d[7:])
     return fixed
+
+
+def mesen_cleanup(exe, sav, out):
+    """After a Mesen run: keep the battery save as DIR/<rom>.srm, delete the run's saves-* folder (one was left per
+    run, and play.py steps all run in one DIR) and its private Mesen (nothing reads it after the run)."""
+    if os.path.exists(sav):
+        shutil.copy(sav, os.path.join(out, os.path.basename(sav)))
+    shutil.rmtree(os.path.dirname(sav), ignore_errors=True)
+    remove_runtime(os.path.dirname(exe))
 
 
 def remove_runtime(runtime):
@@ -373,7 +383,8 @@ def run(a):
         print(f"warning: --shots past the end of the run (frame {end}): {[s for s in shots if s > end]}",
               file=sys.stderr)
     err = os.path.join(out, "lua_error.txt")
-    g = {"OUT": out + "/", "ERRFILE": err, "FRAMES": a.frames, "SHOT_EVERY": a.shot_every, "SHOTS": shots,
+    # ROOT: the emulator's cwd is its own folder, so scripts dofile(ROOT .. "tools/debug/x.lua") from the repo
+    g = {"OUT": out + "/", "ROOT": os.getcwd().replace("\\", "/") + "/", "ERRFILE": err, "FRAMES": a.frames, "SHOT_EVERY": a.shot_every, "SHOTS": shots,
          "MASH": a.mash, "MASH_KEY": a.mash_key or MASH_KEY.get(system, "a"), "STATE_EVERY": a.state_every,
          "SYSTEM": system, "DEBUGGER": a.debugger, "MASH_HOLD": getattr(a, "mash_hold", 6)}
     if system == "psx":  # LuaJIT inside PCSX-Redux: pass the route inline rather than relying on io
@@ -470,10 +481,8 @@ def run(a):
         p.communicate()
         rc = 124
     finally:
-        if mesen and os.path.exists(sav):
-            shutil.copy(sav, os.path.join(out, os.path.basename(sav)))
-        if mesen:  # nothing reads it after the run; kept, each one held a link (or a ~94 MB copy) of Mesen
-            remove_runtime(os.path.dirname(exe))
+        if mesen:
+            mesen_cleanup(exe, sav, out)
         if restore:
             time.sleep(0.5)
         for path, old in restore:
@@ -498,7 +507,9 @@ def run(a):
             shutil.move(slot, os.path.abspath(a.state_out))
     shots = sorted(glob.glob(os.path.join(out, "f[0-9]*.png")))
     final = os.path.join(out, "final.png")
-    print(f"exit {rc}  shots {len(shots)}  final {'yes' if os.path.exists(final) else 'NO'}  dir {out}")
+    # rom: a tour script defaulting to the original ROM ran two "English" tours on Japanese, reported all ok (tybo)
+    print(f"exit {rc}  shots {len(shots)}  final {'yes' if os.path.exists(final) else 'NO'}  rom {os.path.basename(rom)}"
+          f"  dir {out}")
     if rc == 124:
         print("timeout: raise --timeout, shorten the route, or check the route reaches its end")
     if rc == 0 and a.smoke:

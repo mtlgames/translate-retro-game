@@ -1,6 +1,6 @@
 """Find Japanese text still sitting in a built ROM/file: the "is anything left untranslated?" scan.
 
-    python jp_left.py BUILT [--orig ORIG] (--sjis | --tbl jp.tbl [--rows] [--le16]) [--min 4] [--range 80000-BFFFF ...]
+    python jp_left.py BUILT [--orig ORIG] (--sjis | --tbl jp.tbl [--rows] [--le16]) [--min 4] [--range 80000-BFFFF ... | --ranges FILE]
                       [--limit 200] [--gba-ptrs | --slots FILE] [--known FILE]
     python jp_left.py --log OUT/log.txt (--sjis | --tbl jp.tbl [--le16]) [--min 1]
 
@@ -17,7 +17,8 @@
 --orig ORIG  report only runs whose bytes are unchanged from the original (= text you never touched). Without it,
              every Japanese-looking run is reported, including ones you meant to keep (credits in kanji).
 --range      limit to hex offset ranges (text banks); graphics and code produce false runs, so narrow it once
-             you know where text lives.
+             you know where text lives. --ranges FILE reads one "lo-hi" per line (per-row slots from the build);
+             adjacent and overlapping ranges merge.
 --halfwidth  (with --sjis) also count half-width katakana bytes A6-DF (ｸﾚｽ): debug menus, names, system text.
              Noisier, because single bytes in that range are common in data.
 --gba-ptrs   keep only runs that some aligned 0x08xxxxxx pointer in the ROM points into. Relocating text leaves
@@ -86,6 +87,18 @@ def hex_lines(path):
         tok = line.split("#")[0].replace(",", " ").split()
         if tok:
             yield [int(t, 16) for t in tok[:2] if all(c in "0123456789abcdefABCDEFxX" for c in t)]
+
+
+def merge_ranges(spans):
+    """"lo-hi" hex strings -> sorted inclusive (lo, hi); overlapping and adjacent ones merge, so a run crossing two
+    rows' slots stays whole."""
+    out = []
+    for lo, hi in sorted(tuple(int(x, 16) for x in s.split("-")) for s in spans):
+        if out and lo <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
 
 
 def load_slots(path, b):
@@ -225,6 +238,7 @@ def main(argv=None):
     g.add_argument("--tbl")
     ap.add_argument("--min", type=int, help="minimum run length in characters (default 4, 1 with --log)")
     ap.add_argument("--range", action="append", default=[])
+    ap.add_argument("--ranges", help="file of hex ranges, one lo-hi per line")
     ap.add_argument("--limit", type=int, default=200, help="maximum rows to print; 0 = unlimited")
     ap.add_argument("--kanji-runs", action="store_true", help="also report kana-free runs (names, kanji lists)")
     ap.add_argument("--halfwidth", action="store_true")
@@ -265,7 +279,8 @@ def main(argv=None):
     ptrs = load_slots(a.slots, b) if a.slots else gba_ptrs(b) if a.gba_ptrs else None
     reach = slot_reach(ptrs, b) if a.slots else None
     known = sorted(t[0] for t in hex_lines(a.known) if t) if a.known else []
-    ranges =[tuple(int(x, 16) for x in r.split("-")) for r in a.range] or [(0, len(b) - 1)]
+    spans = a.range + ([ln.split("#")[0].strip() for ln in open(a.ranges, encoding="utf-8-sig")] if a.ranges else [])
+    ranges = merge_ranges([s for s in spans if s]) or [(0, len(b) - 1)]
     found, skipped = [], 0
     for lo, hi in ranges:
         hi = min(hi + 1, len(b))
@@ -313,6 +328,7 @@ def _selftest():
     p = gba_ptrs(rom)
     assert p == [(0x10, 0)] and refs(p, 0x0E, 0x12) == [0] and refs(p, 0x11, 0x14) == []
     assert pointed([5], 3, 6) and not pointed([5], 6, 9)
+    assert merge_ranges(["10-1F", "40-41", "20-2F", "0-5", "3-4"]) == [(0, 5), (0x10, 0x2F), (0x40, 0x41)]
     # private 2-byte codes whose trail+next lead look like kanji out of step: byte scan misreads, --dbcs does not
     priv = b"\xa1\xe7\xb8\x82\xcf\xe8\xb6\x9a\xae\x5a\x00" + "こんにちは".encode("shift_jis") + b"\x00"
     reach = [(0, 10, 0), (11, 21, 4)]

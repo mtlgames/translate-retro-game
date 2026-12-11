@@ -9,7 +9,9 @@ LOGDIR       searched for log.txt files holding "TEXT <hex address>" lines: lua/
 --waive      "id<TAB>reason" lines: strings accepted as unreachable. A line with no reason doesn't count.
 --mask       AND applied to both sides, for bank mirrors ($03 and $83 on SNES: 0x7FFFFF).
 --runs-for   comma-separated ids: print instead each run directory whose log showed any of them, so a fix re-runs
-             only those cases. Use the STRINGS.tsv kept with that coverage run (addresses move on rebuilds).
+             only those cases.
+Addresses move on rebuilds: copy the build's strings.tsv into each run dir (or the dir of one sweep). A log is read
+with the nearest strings.tsv above it inside LOGDIR, else STRINGS.tsv, so runs from older builds keep counting by id.
 
 Prints each string never shown; exit 1 if any isn't waived. A string counts as shown when the game read its first
 byte, which proves it was reached, not that it drew correctly: that stays with visual QA.
@@ -19,25 +21,41 @@ import argparse, glob, os, re, sys
 TEXT = re.compile(r"^TEXT ([0-9A-Fa-f]+)", re.M)
 
 
-def shown(logdir, mask):
-    out = set()
-    for log in glob.glob(os.path.join(logdir, "**", "log.txt"), recursive=True):
-        with open(log, encoding="utf-8", errors="replace") as f:
-            out.update(int(a, 16) & mask for a in TEXT.findall(f.read()))
-    return out
-
-
 def read_rows(path):
     """Non-comment lines of a TSV, split into cells."""
     with open(path, encoding="utf-8-sig") as f:
         return [r for r in (line.rstrip("\n").split("\t") for line in f) if r[0] and not r[0].startswith("#")]
 
 
+def load(strings, mask):
+    return {r[0]: int(r[1], 16) & mask for r in read_rows(strings)}
+
+
+def shown(logdir, table, mask):
+    """{run dir: ids its log.txt shows}. A strings.tsv in the run dir (or a dir between it and LOGDIR) maps that
+    log instead of STRINGS.tsv: runs from an older build keep counting after a rebuild moves the strings."""
+    out, tables = {}, {}
+    for log in glob.glob(os.path.join(logdir, "**", "log.txt"), recursive=True):
+        d, own = os.path.abspath(os.path.dirname(log)), None
+        while not own:
+            own = os.path.join(d, "strings.tsv") if os.path.exists(os.path.join(d, "strings.tsv")) else None
+            if os.path.normcase(d) == os.path.normcase(os.path.abspath(logdir)) or os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        if own and own not in tables:
+            tables[own] = load(own, mask)
+        t = tables[own] if own else table
+        with open(log, encoding="utf-8", errors="replace") as f:
+            addrs = {int(a, 16) & mask for a in TEXT.findall(f.read())}
+        out[os.path.dirname(log).replace("\\", "/")] = {i for i, a in t.items() if a in addrs}
+    return out
+
+
 def report(logdir, strings, waive=None, mask=0xFFFFFFFF):
-    table = {r[0]: int(r[1], 16) & mask for r in read_rows(strings)}
+    table = load(strings, mask)
     waived = {r[0]: r[1].strip() for r in read_rows(waive) if len(r) > 1 and r[1].strip()} if waive else {}
-    seen = shown(logdir, mask)
-    missing = [i for i, a in table.items() if a not in seen]
+    seen = set().union(*shown(logdir, table, mask).values())
+    missing = [i for i in table if i not in seen]
     bad = [i for i in missing if i not in waived]
     for i in bad:
         print(f"NEVER SHOWN  {i}  {table[i]:X}")
@@ -50,9 +68,7 @@ def report(logdir, strings, waive=None, mask=0xFFFFFFFF):
 
 def runs_for(logdir, strings, ids, mask=0xFFFFFFFF):
     """Run directories whose log.txt showed any of the given string ids."""
-    want = {int(r[1], 16) & mask for r in read_rows(strings) if r[0] in ids}
-    return sorted(os.path.dirname(log).replace("\\", "/") for log in glob.glob(os.path.join(logdir, "**", "log.txt"), recursive=True)
-                  if want & {int(a, 16) & mask for a in TEXT.findall(open(log, encoding="utf-8", errors="replace").read())})
+    return sorted(d for d, got in shown(logdir, load(strings, mask), mask).items() if got & ids)
 
 
 def _selftest():
@@ -74,6 +90,14 @@ def _selftest():
             f.write("c\tdebug-only string\n")
         assert report(cover, tsv, wv, 0x7FFFFF) == 0
         assert runs_for(cover, tsv, {"b"}, 0x7FFFFF) == [logs.replace("\\", "/")] and runs_for(cover, tsv, {"c"}, 0x7FFFFF) == []
+        old = os.path.join(cover, "old_build", "s2")  # tybo: a sweep on an older build, before c moved to 83CC00
+        os.makedirs(old)
+        with open(os.path.join(cover, "old_build", "strings.tsv"), "w") as f:
+            f.write("a\t83AA38\nc\t849000\n")
+        with open(os.path.join(old, "log.txt"), "w") as f:
+            f.write("TEXT 849000 f5\n")
+        assert report(cover, tsv, mask=0x7FFFFF) == 0  # c counts by id, not by its new address
+        assert runs_for(cover, tsv, {"c"}, 0x7FFFFF) == [old.replace("\\", "/")]
     print("selftest ok")
 
 

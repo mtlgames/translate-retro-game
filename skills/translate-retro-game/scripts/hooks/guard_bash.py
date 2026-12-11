@@ -41,8 +41,9 @@ RULES = [
      "endings." + USE_EDIT),
     (re.compile(r"\.Replace\([^)]*(\\n|`n|`r)"),
      "PowerShell .Replace() with a newline is blocked: \\n is literal there and `n misses CRLF files." + USE_EDIT),
-    (re.compile(r"(pytest|unittest|test_\w+\.py|\bcheck\b)[^;|]*\|\s*(tail|head|grep|Select-Object|select)[^;&]*&&"
-                r"[^;]*git\s+commit", re.I),
+    # pipe and && on one line: a later line's `&& git commit` doesn't depend on the piped tests
+    (re.compile(r"(pytest|unittest|test_\w+\.py|\bcheck\b)[^;|\n]*\|\s*(tail|head|grep|Select-Object|select)"
+                r"[^;&\n]*&&[^;]*git\s+commit", re.I),
      "A pipe hides the test exit code, so this would commit on failing tests. Run the tests on their own, check "
      "the result, then commit."),
     (re.compile(r"\bemu\.py\b(?:[^;&|\n]|&(?!&))*\|(?!\|)\s*(tail|head|Select-Object|select)\b", re.I),
@@ -125,6 +126,7 @@ if __name__ == "__main__":
             "$s = (Get-Content a.txt -Raw).Replace(\"x`n\", \"y`n\")",
             "python -m pytest -q 2>&1 | tail -1 && git add . && git commit -m x",
             "python tools/check.py | Select-Object -Last 2 && git commit -m x",
+            "python -m pytest -q | tail -1 &&\n  git commit -m x",
             "python -X utf8 \"$S/scripts/emu.py\" build/g.sfc --out work/qa/smoke --smoke 2>&1 | tail -5",
             "python emu.py build/g.gba --smoke | Select-Object -Last 3",
         ]
@@ -134,6 +136,7 @@ if __name__ == "__main__":
             "python -c \"print('a b'.replace(' ', '_'))\"",
             "sed -n '1,20p' notes.md",
             "python -m pytest -q && git commit -m x",
+            "python tools/check.py | tail -3\ngit add x && git commit -m y",
             "git log --oneline | head -5",
             "cat > /tmp/route.txt <<'EOF'\n900 -\nEOF",
             "Get-Content tools/build.py | Select-Object -First 5",

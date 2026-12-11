@@ -143,7 +143,9 @@ def sheet(imgs, cols, out, div=1):
 
 def crop(img, x, y, w, h):
     iw, ih, bpp, rows = img
-    w, h = min(w, iw - x), min(h, ih - y)
+    if not (0 <= x < iw and 0 <= y < ih):
+        raise SystemExit(f"--crop {x},{y},{w},{h} starts outside the {iw}x{ih} frame")
+    w, h = min(w, iw - x), min(h, ih - y)  # past the right/bottom edge: clamped
     return w, h, bpp, [r[x * bpp:(x + w) * bpp] for r in rows[y:y + h]]
 
 
@@ -236,6 +238,11 @@ def make(d, cols=4, div=None, limit=16, changed=0.0, out=None, lo=None, hi=None,
 def _selftest():
     img = (2, 2, 3, [bytes([1] * 3 + [2] * 3), bytes([3] * 3 + [4] * 3)])  # pixels 1 2 / 3 4
     assert crop(img, 1, 0, 5, 5) == (1, 2, 3, [bytes([2] * 3), bytes([4] * 3)])
+    try:
+        crop(img, 2, 0, 1, 1)  # tybo: struct.error on a negative width
+        raise AssertionError("crop outside the frame passed")
+    except SystemExit as e:
+        assert "outside the 2x2 frame" in str(e)
     assert rotate(img, 90)[3] == [bytes([3] * 3 + [1] * 3), bytes([4] * 3 + [2] * 3)]  # 3 1 / 4 2
     assert rotate(img, 360) == img and zoom(img, 1) == img
     z = zoom(img, 2)

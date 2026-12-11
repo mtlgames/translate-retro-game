@@ -1,7 +1,6 @@
 -- SNES (Mesen): log each distinct (PC, ROM bank) that reads ROM between frames FROM..TO, with registers.
 -- Finds the text, font and graphics readers: run a route that reaches the screen, with a narrow frame window.
 --   emu.py ... --script probes/snes_romreads.lua --var FROM=1200 --var TO=1260 [--script probes/snes_dmalog.lua]
--- The file offset assumes LoROM (L.rom_off); for HiROM use addr & 0x3FFFFF.
 local from, to = FROM or 0, TO or math.huge
 local seen = {}
 local function hook(addr, value)

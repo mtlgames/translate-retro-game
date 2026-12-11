@@ -3,7 +3,9 @@
     python -X utf8 boxes.py TEXT.tsv BOXES.tsv [--root .]
     python -X utf8 boxes.py TEXT.tsv BOXES.tsv --widest 3 [--widths WIDTHS.tsv]   stress/torture picks, exit 0
 
-TEXT.tsv   one "id<TAB>group<TAB>jp<TAB>en" per string, written by the project (newlines as the two characters \\n).
+TEXT.tsv   one "id<TAB>group<TAB>jp<TAB>en" per string, written by the project (newlines as the two characters \\n),
+           as drawn: control codes removed, a variable as its widest value (tybo's "{color:02}{sub:0000}" counted
+           as 20 cells).
            group = the box the string is drawn in: a table column, a window type, a menu field. One string shown in
            two boxes goes in once per box (id#2), so it gets the smaller budget.
 BOXES.tsv  one "group<TAB>wrap<TAB>line_max<TAB>shot<TAB>note" per group (# comments ok):

@@ -1,5 +1,6 @@
 """setup_repo.py, doctor.py and assets/release.py on throwaway git repos; no network, no emulator."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -106,6 +107,26 @@ class SetupDoctor(Base):
         self.assertEqual(doctor.instructions(self.repo), (False, "build: placeholder left"))
         self.assertEqual(doctor.rom_sha1(self.repo), (False, "rom/game.sfc: sha1 differs"))
 
+    def test_doctor_flags_stale_copies_of_skill_scripts(self):
+        (self.repo / "tools").mkdir(exist_ok=True)
+        (self.repo / "tools/bps.py").write_text("# an old copy\n")  # tybo's copied bps.py shipped ROM data
+        (self.repo / "tools/build_names.py").write_text("# game-specific: no skill script of this name\n")
+        ok, msg = doctor.copies(self.repo)
+        self.assertFalse(ok)
+        self.assertIn("bps.py", msg)
+        self.assertNotIn("build_names", msg)
+        (self.repo / "tools/bps.py").write_bytes((SKILL / "scripts/bps.py").read_bytes())
+        self.assertTrue(doctor.copies(self.repo)[0])
+
+    def test_doctor_reads_template_sha1_and_runs_smoke_in_sh(self):
+        quiet(setup_repo.setup, self.repo, rom="rom/game.sfc")
+        f = self.repo / "rom.sha1"
+        f.write_bytes(b"# SHA-1 of the supported dump, in sha1sum format.\n" + f.read_bytes())  # the template's header
+        self.assertEqual(doctor.rom_sha1(self.repo), (True, "dump matches rom.sha1"))
+        self.assertNotIn("rom.sha1", quiet(setup_repo.setup, self.repo, rom="rom/game.sfc")[1])  # re-run keeps the header
+        # the documented smoke line uses "$(python tools/skill.py)": cmd.exe would not expand it
+        self.assertTrue(doctor.smoke(self.repo, 'test "$(echo ok)" = ok')[0])
+
     def test_crlf_index_skips_gitattributes(self):
         (self.repo / "a.txt").write_bytes(b"x\r\n")
         git(self.repo, "-c", "core.autocrlf=false", "add", "a.txt")
@@ -141,14 +162,21 @@ class Release(Base):
         self.assertFalse((self.repo / "build/game_en.sfc").exists())
 
     def test_release_chain(self):
+        f = self.repo / "rom.sha1"
+        f.write_text("# SHA-1 of the supported dump, in sha1sum format.\n" + f.read_text())  # the template's header
         rc, out = self.release("--version", "1.0")
         self.assertIn("qa_gate: no work/qa/", rc)
         self.assertFalse((self.repo / "release").exists())
 
+        (self.repo / "README.md").write_text("# Real Game v{VERSION}\nApply to {BASE}\n")
         rc, out = self.release("--version", "1.0", "--skip-tour")
         self.assertIsNone(rc, out)
         with zipfile.ZipFile(self.repo / "release/Game_EN_v1.0.zip") as z:
             self.assertEqual(sorted(z.namelist()), ["Game_EN_v1.0.bps", "README.md"])
+            sha = hashlib.sha1((self.repo / "rom/game.sfc").read_bytes()).hexdigest()
+            size = (self.repo / "rom/game.sfc").stat().st_size
+            self.assertIn(f"v1.0\nApply to {size:,} bytes, CRC32 ", z.read("README.md").decode())  # filled per version
+            self.assertIn(f"SHA-1 {sha}", z.read("README.md").decode())
         self.assertIn("already exist", self.release("--version", "1.0", "--skip-tour")[0])
         self.assertIsNone(self.release("--version", "1.0", "--skip-tour", "--force")[0])
 
@@ -180,6 +208,12 @@ class Release(Base):
         self.rel.XDELTA = "no-such-xdelta3"
         with self.assertRaisesRegex(SystemExit, "fetch_emu.py xdelta3"):
             self.rel.xdelta()
+
+    def test_gate_must_record_the_release_build(self):  # tybo: init --build on a frozen copy passed every later build
+        (self.repo / "work/qa").mkdir(parents=True)
+        (self.repo / "work/qa/manifest.tsv").write_text("")
+        (self.repo / "work/qa/manifest.tsv.build").write_text("ad06ffa4\ttour12.sfc\n")
+        self.assertIn("names tour12.sfc, not build/game_en.sfc", self.release("--version", "1.0")[0])
 
     def test_retired_manifest_is_ignored(self):
         (self.repo / "work/qa/p1").mkdir(parents=True)

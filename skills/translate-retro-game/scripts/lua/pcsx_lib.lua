@@ -65,6 +65,11 @@ local queue = {}
 function L.press(spec, frames) queue[#queue + 1] = { p = parse(spec), frames = frames } end
 function L.route_done() return #queue == 0 end
 for _, s in ipairs(ROUTE_STEPS or {}) do L.press(s[2], s[1]) end
+local mashAt, mashN = -math.huge, 0  -- gaps cycle MASH..MASH+3: a fixed period can alias with the game's input poll
+local function mashing(n)
+  if n - mashAt >= MASH + mashN % 4 then mashAt, mashN = n, mashN + 1 end
+  return n - mashAt < (MASH_HOLD or 6)
+end
 
 local pad = PCSX.SIO0.slots[1].pads[1]
 local held = {}
@@ -91,7 +96,7 @@ VSYNC = PCSX.Events.createEventListener("GPU::Vsync", L.safe(function()
     apply(q.p)
     q.frames = q.frames - 1
     if q.frames <= 0 then table.remove(queue, 1) end
-  elseif (MASH or 0) > 0 and n % MASH < (MASH_HOLD or 6) then apply(parse(MASH_KEY or "cross"))
+  elseif (MASH or 0) > 0 and mashing(n) then apply(parse(MASH_KEY or "cross"))
   else apply(NONE) end
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then L.save_state(string.format("%ss%06d.sstate", OUT, n)) end

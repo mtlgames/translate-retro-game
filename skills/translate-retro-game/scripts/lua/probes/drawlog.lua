@@ -3,8 +3,8 @@
 --   emu.py ... --mash 40 --frames 30000 --script probes/drawlog.lua --var DRAW_PC=0xC21E51 [--var "PTR='dbr:x'"]
 --              [--var EOS=0x00] [--var MAX=64]
 --   python -X utf8 jp_left.py --log OUT/log.txt --tbl jp.tbl
--- DRAW_PC: entry of the routine that takes a whole string (from your RE notes). A routine called per character
--- logs one line per position, so hook the caller that holds the start pointer instead.
+-- DRAW_PC: entry of the routine that takes a whole string (from your RE notes). A routine called once per character
+-- works too: a position inside one of the last 8 logged strings, with the same bytes, isn't logged again.
 -- PTR: Mesen state keys without "cpu.", high part first, each step shifting 16 bits: 'dbr:x' = (cpu.dbr << 16) |
 --   cpu.x (default), 'dbr:y', 'k:pc'; '@HEX' is a 16-bit word in WRAM, e.g. 'dbr:@0F07' hooked after the routine
 --   sets DBR; or a number: the RAM address of a little-endian pointer (3 bytes SNES, 4 GBA),
@@ -18,7 +18,7 @@ local mem, width = emu.memType.snesMemory, 3
 if SYSTEM == "gba" then mem, width = emu.memType.gbaMemory, 4 end
 local jumps = {}  -- code -> fixed bank, or false: the bank is the token's third byte
 for code, bank in (JUMP or ""):gmatch("(%x%x)=?(%x*)") do jumps[tonumber(code, 16)] = tonumber(bank, 16) or false end
-local seen = {}
+local seen, recent = {}, {}  -- recent: the last 8 logged {start, bytes}
 local function pointer()
   local p = 0
   if type(spec) == "number" then
@@ -54,5 +54,11 @@ L.on_exec(pc, pc, function()
   local key = start .. " " .. bytes
   if seen[key] then return end
   seen[key] = true
+  for _, r in ipairs(recent) do  -- a later position of a string just logged: a per-character routine (tybo $C2:1421)
+    local k = (start - r[1]) * 2
+    if k > 0 and k < #r[2] and r[2]:sub(k + 1) == bytes:sub(1, #r[2] - k) then return end
+  end
+  table.insert(recent, 1, { start, bytes })
+  recent[9] = nil
   L.log(string.format("TEXT %X f%d %s", start, L.frame, bytes))
 end)

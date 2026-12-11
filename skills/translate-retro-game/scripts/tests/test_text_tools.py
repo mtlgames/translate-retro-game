@@ -102,6 +102,36 @@ class Batches(unittest.TestCase):
         self.assertIn("no reason", run(batches.main, ["lint"])[1])
         keep.write_text("# id reason\nb  shown as a Japanese sign on purpose\n", encoding="utf-8")
         self.assertEqual(run(batches.main, ["lint"])[0], 0)
+        # tybo: 40 rows were only codes ("{color}{sub}{end}"): nothing to translate, not "no English"
+        self.script("t.json", [{"id": "c", "jp": "[color 0B][var][end]　", "en": ""}])
+        self.assertEqual(run(batches.main, ["lint"])[0], 0)
+
+    def test_fit_by_id_runs_every_check(self):  # tybo's fit ID: a row's own limit, codes and glossary
+        self.script("s.json", [{"id": "a", "jp": "[c]猫", "en": "", "max": 6}])
+        code, text = run(batches.main, ["fit", "--id", "a", "Kitty"])
+        self.assertEqual(code, 1)
+        self.assertIn("control codes differ", text)
+        self.assertEqual(run(batches.main, ["fit", "--id", "a", "[c]Cat"])[0], 0)
+        self.assertIn("over the 6 limit", run(batches.main, ["fit", "--id", "a", "[c]Kittens"])[1])
+
+    def test_fix_file_checks_then_overwrites(self):  # tybo: review fixes span batches; merge takes whole ones
+        self.script("s.json", [{"id": "a", "jp": "猫", "en": "Cat"}, {"id": "b", "jp": "犬", "en": "Dog"}])
+        fix = self.root / "work/fix.tsv"
+        fix.write_text("a\tKitty\nz\tWho\n", encoding="utf-8")
+        code, text = run(batches.main, ["fix", "work/fix.tsv"])
+        self.assertEqual(code, 1)
+        self.assertIn("z: unknown id", text)
+        fix.write_text("a\tKitty\n", encoding="utf-8")
+        self.assertEqual(run(batches.main, ["fix", "work/fix.tsv", "--dry"])[0], 0)
+        self.assertEqual(batches.index()["a"]["en"], "Cat")
+        self.assertEqual(run(batches.main, ["fix", "work/fix.tsv"])[0], 0)
+        self.assertEqual(batches.index()["a"]["en"], "Kitty")
+
+    def test_list_keeps_line_count(self):  # tybo: a reflow joined 12-record place lists; 8 records showed blank
+        with patch.object(batches, "LISTS", {"places"}):
+            entry = {"id": "p", "jp": "まち\\nむら\\nしろ", "box": "places"}
+            self.assertIn("list has 2 lines, JP 3", batches.problems(entry, "Town village\\nCastle", []))
+            self.assertEqual(batches.problems(entry, "Town\\nVillage\\nCastle", []), [])
 
     def test_pairs_with_context_and_second_language(self):
         self.script("s.json", [{"id": f"l{n}", "jp": f"行{n}", "en": f"Line {n}", "vi": f"Dong {n}"} for n in range(8)])
@@ -169,6 +199,17 @@ class LintOnRealLines(unittest.TestCase):
     def check(self, jp, en):
         return batches.problems({"id": "x", "jp": jp}, en, [])
 
+    def test_skill_built_tybo_false_positives(self):
+        """Centring pads, retimed pauses under a FREE prefix, a 3-line bio whose JP last line is exactly STUB long."""
+        self.assertEqual(self.check("プレイヤー", " Player"), [])
+        self.assertIn("leading blank differs from the JP", self.check("　犬", "Dog"))
+        with patch.object(batches, "PADS", {"[F4]"}):
+            self.assertEqual(self.check("　コンピュータ", "[F4]Computer"), [])  # a pad glyph code is a blank
+        self.assertFalse(batches.needs_english({"jp": "THE[F4]END{end}", "en": ""}))  # already English
+        with patch.object(batches, "FREE", {"[n]", "{pause:"}):
+            self.assertEqual(self.check("あ{pause:10}い", "Ah{pause:20} ha"), [])
+        self.assertEqual(batches.stub("A brave little\\nthief and a lonely\\ngirl.", "いち\\nにいさん\\nおんなのこだ"), [])
+
     def test_control_code_case_and_blank_padding_pass(self):
         self.assertEqual(self.check("[color 0f]イザ！[sound fe]", "[color 0F]Now![sound FE]"), [])
         self.assertEqual(self.check("　　　", "   "), [])
@@ -177,7 +218,8 @@ class LintOnRealLines(unittest.TestCase):
     def test_stub_skips_variables_cries_punctuation_and_fixed_layouts(self):
         for jp, en in (("たちさった[n]X", "Suddenly,\\n[var 0000] left."), ("王様[n]！？", "King\\n!?"),
                        ("王様[n]……", "King\\n...."), ("シルフィ[n]え？", "Sylphie\\nHuh?"),
-                       ("こうげきりょくが\\nアップ", "Attack\\nup")):
+                       ("こうげきりょくが\\nアップ", "Attack\\nup"),
+                       ("ゆうしゃ[n]ありがとうございました", "Hero\\nThanks.")):  # speaker label above
             self.assertFalse([p for p in self.check(jp, en) if p.startswith("stub")], en)
         self.assertTrue([p for p in self.check("ホントはさみしがりの\\nふりょうショウネン。", "a lonely delinquent\\nboy")
                          if p.startswith("stub")])

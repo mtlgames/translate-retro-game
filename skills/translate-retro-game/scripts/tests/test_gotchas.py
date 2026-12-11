@@ -104,8 +104,11 @@ class Gotchas(unittest.TestCase):
             self.assertTrue(cfg["Snes"]["DisableFrameSkipping"] and cfg["Gba"]["DisableFrameSkipping"])  # skipped frames made shots repeat a stale frame
             self.assertEqual(Path(private).read_bytes(), b"fixture")
             # Each kept runtime holds a hard link to Mesen.exe; NTFS stops at 1024, then every run is a full copy
-            emu.remove_runtime(os.path.dirname(private2))
+            Path(saves2, "game.srm").write_bytes(b"sram")
+            emu.mesen_cleanup(private2, os.path.join(saves2, "game.srm"), str(out))
             self.assertFalse(Path(private2).parent.exists())
+            self.assertEqual((out / "game.srm").read_bytes(), b"sram")
+            self.assertFalse(Path(saves2).exists())  # one saves-* folder was left per run
             self.assertEqual(exe.read_bytes(), b"fixture")
 
     def test_batches_unique_keys_partial_merge_and_wrapped_terms(self):
@@ -218,7 +221,7 @@ class Gotchas(unittest.TestCase):
             args = SimpleNamespace(state_in=None, rom="game.cue", route=None, route_str=None,
                                    frames=1, emu="pcsx-redux.exe", state_every=0, out=d, state_out=None,
                                    shots=None, shot_every=0, mash=0, mash_key=None, debugger=False)
-            for name in ("SHOTS", "OUT", "FRAMES", "ROUTE", "L", "VSYNC"):
+            for name in ("SHOTS", "OUT", "ROOT", "FRAMES", "ROUTE", "L", "VSYNC"):
                 args.var = [name + "={}"]
                 with self.assertRaisesRegex(SystemExit, "non-driver global"):
                     emu.run(args)
