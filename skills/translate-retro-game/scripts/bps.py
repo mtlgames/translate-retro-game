@@ -4,8 +4,10 @@
     python bps.py apply ORIG PATCH OUT        # what a player's patcher does (flips, RomPatcher.js, beat)
     python bps.py snes-checksum ROM [--out FILE]   # recompute $FFDC/$FFDE (HiROM) or $7FDC/$7FDE (LoROM)
 
-The patch holds no original ROM data (bytes equal to the original are SourceRead, the rest TargetRead, long runs
-of one byte TargetCopy). Use xdelta3 instead for disc images and >16 MiB files: `xdelta3 -e -s ORIG BUILT OUT`,
+    python bps.py audit ORIG PATCH            # exit 1 if the patch carries 64+ byte runs of the original ROM
+
+The patch holds no original ROM data: bytes equal to the original are SourceRead, data the build moved is
+SourceCopy, long runs of one byte TargetCopy, only new bytes TargetRead; `make` audits its own output. Use xdelta3 instead for disc images and >16 MiB files: `xdelta3 -e -s ORIG BUILT OUT`,
 verify with `xdelta3 -d -s ORIG OUT check.bin` and compare hashes.
 """
 import sys, zlib
@@ -35,9 +37,21 @@ def read_num(p, i):
         n += shift
 
 
+K = 32  # a moved block this long or longer is SourceCopied from the player's ROM, never carried in the patch
+
+
+def signed(n):
+    return (n << 1) if n >= 0 else ((-n << 1) | 1)
+
+
 def make(src, tgt):
     out = bytearray(b"BPS1" + num(len(src)) + num(len(tgt)) + num(0))
-    lim, i, trel = min(len(src), len(tgt)), 0, 0
+    lim, i, trel, srel = min(len(src), len(tgt)), 0, 0, 0
+    idx = {}  # every K/2-th K-byte window of the original: any moved run of 1.5*K+ bytes contains one
+    for o in range(0, len(src) - K + 1, K // 2):
+        w = src[o:o + K]
+        if w.count(w[0]) != K:  # fills are TargetCopy runs below
+            idx.setdefault(w, o)
 
     def carry(a, b):
         if b > a:
@@ -56,10 +70,23 @@ def make(src, tgt):
                 r = k + 1
                 while r < j and tgt[r] == tgt[k]:
                     r += 1
+                o = idx.get(tgt[k:k + K]) if r - k < 8 and k + K <= j else None
+                if o is not None:  # original data the build moved: SourceCopy it
+                    back = 0
+                    while k - back > a and o - back > 0 and src[o - back - 1] == tgt[k - back - 1]:
+                        back += 1
+                    k, o = k - back, o - back
+                    m = 0
+                    while k + m < j and o + m < len(src) and src[o + m] == tgt[k + m]:
+                        m += 1
+                    carry(a, k)
+                    out += num(((m - 1) << 2) | 2) + num(signed(o - srel))
+                    srel = o + m
+                    a = k = k + m
+                    continue
                 if r - k >= 8:  # a run: carry its first byte, TargetCopy the rest from it
                     carry(a, k + 1)
-                    rel = k - trel
-                    out += num(((r - k - 2) << 2) | 3) + num((rel << 1) if rel >= 0 else ((-rel << 1) | 1))
+                    out += num(((r - k - 2) << 2) | 3) + num(signed(k - trel))
                     trel = r - 1
                     a = r
                 k = r
@@ -67,6 +94,29 @@ def make(src, tgt):
         i = j
     out += zlib.crc32(src).to_bytes(4, "little") + zlib.crc32(tgt).to_bytes(4, "little")
     return bytes(out + zlib.crc32(out).to_bytes(4, "little"))
+
+
+def rom_data(src, p, w=64):
+    """Target offsets where the patch's TargetRead payload holds w+ bytes found verbatim in the original."""
+    seen = {src[o:o + w] for o in range(len(src) - w + 1)}
+    i = 4
+    for _ in range(2):
+        _, i = read_num(p, i)
+    mlen, i = read_num(p, i)
+    i += mlen
+    found, pos = [], 0
+    while i < len(p) - 12:
+        d, i = read_num(p, i)
+        cmd, n = d & 3, (d >> 2) + 1
+        if cmd == 1:
+            data = p[i:i + n]
+            found += [pos + q for q in range(0, n - w + 1, w)
+                      if data[q:q + w].count(data[q]) != w and data[q:q + w] in seen]
+            i += n
+        elif cmd in (2, 3):
+            _, i = read_num(p, i)
+        pos += n
+    return found
 
 
 def apply(src, p):
@@ -123,6 +173,7 @@ def main(argv):
         src, tgt = open(argv[1], "rb").read(), open(argv[2], "rb").read()
         p = make(src, tgt)
         assert apply(src, p) == tgt, "patch does not reproduce the build"
+        assert not rom_data(src, p), "patch carries original ROM data"
         open(argv[3], "wb").write(p)
         print(f"{argv[3]}: {len(p)} bytes, verified. base crc32 {zlib.crc32(src):08X} ({len(src)} bytes), "
               f"result crc32 {zlib.crc32(tgt):08X}")
@@ -130,6 +181,12 @@ def main(argv):
         out = apply(open(argv[1], "rb").read(), open(argv[2], "rb").read())
         open(argv[3], "wb").write(out)
         print(f"{argv[3]}: crc32 {zlib.crc32(out):08X}")
+    elif len(argv) == 3 and argv[0] == "audit":
+        src, p = open(argv[1], "rb").read(), open(argv[2], "rb").read()
+        found = rom_data(src, p)
+        print(f"{argv[2]}: {len(found) * 64} bytes of the original ROM in TargetRead"
+              + "".join(f"\n  target 0x{o:06X}" for o in found[:10]))
+        sys.exit(1 if found else 0)
     elif len(argv) >= 2 and argv[0] == "snes-checksum":
         rom, total = snes_checksum(open(argv[1], "rb").read())
         dst = argv[3] if len(argv) == 4 and argv[2] == "--out" else argv[1]
@@ -144,7 +201,12 @@ def main(argv):
         tgt[2000:2040] = b"\x00" * 40
         assert apply(src, make(src, bytes(tgt))) == bytes(tgt)
         assert apply(src, make(src, src[:4000])) == src[:4000]
+        moved = bytes(tgt[:3000]) + src[3100:4900] + b"new text" + bytes(tgt[3000:])  # the build relocated a block
+        p = make(src, moved)
+        assert apply(src, p) == moved and not rom_data(src, p) and len(p) < 3000, len(p)
         print("selftest ok")
+    elif argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
     else:
         sys.exit(__doc__)
 

@@ -1,7 +1,14 @@
 """PSP GIM (MIG.00.1PSP) reader/writer for 4/8-bit indexed and 16/32-bit images.
 Library: parse(bytes) -> list of Image(w,h,fmt,swz,pix_off,pal) ; to_rgba(img,data) ; replace(data, idx, rgba_rows)
-usage: gim.py FILE.gim [OUT.png]   (prints info; writes PNG with PIL)"""
-import struct, sys
+usage: gim.py info FILE.gim [OUT.png]       prints info; writes the first image as PNG (Pillow)
+       gim.py scan FILE|DIR.. --out work/gim  finds GIMs by magic anywhere in the files (size from the header at
+           +0x14); writes each unique one (by md5) as OUT/<file index>_<HEX offset>.gim, file index = position in the
+           sorted file list; OUT/index.tsv lists every copy (key, source, offset, size, md5, copy_of = the key written)
+           so a replacement goes to every copy
+       gim.py roundtrip work/gim               decode -> encode every image of every .gim under the folder: "bytes"
+           (identical file), "pixels" (bytes differ, pixels identical with transparent pixels normalised), FAIL, or
+           unsupported (gim.py can't re-encode it); exit 1 on any FAIL"""
+import argparse, hashlib, os, struct, sys
 
 FMT = {0: 'rgb565', 1: 'rgba5551', 2: 'rgba4444', 3: 'rgba8888', 4: 'idx4', 5: 'idx8', 6: 'idx16', 7: 'idx32',
        0x40: 'dxt1', 0x41: 'dxt3', 0x42: 'dxt5'}
@@ -148,8 +155,86 @@ def save_png(path, w, h, rows):
     from PIL import Image
     Image.frombytes('RGBA', (w, h), b''.join(rows)).save(path)
 
+def _files(paths):
+    out = []
+    for p in paths:
+        if os.path.isdir(p): out += sorted(os.path.join(r, f) for r, _, fs in os.walk(p) for f in fs)
+        else: out.append(p)
+    return out
+
+def scan(paths, out):
+    """Embedded GIMs -> index rows (key, source, offset, size, md5, copy_of) and skipped (key, source, reason)."""
+    os.makedirs(out, exist_ok=True); rows, skipped, first = [], [], {}
+    for n, f in enumerate(_files(paths)):
+        d = open(f, 'rb').read(); o = d.find(b'MIG.00.1PSP')
+        while o >= 0:
+            key = f'{n:03d}_{o:X}'
+            size = 16 + struct.unpack_from('<I', d, o + 0x14)[0] if o + 0x18 <= len(d) else 0
+            blob = d[o:o + size]
+            try:
+                if size <= 16 or len(blob) < size: raise ValueError(f'size {size:#x} runs past the end of the file')
+                if not parse(blob): raise ValueError('no image block')
+            except Exception as e:
+                skipped.append((key, f, str(e) or type(e).__name__))
+            else:
+                md5 = hashlib.md5(blob).hexdigest()
+                if md5 not in first:
+                    first[md5] = key; open(os.path.join(out, key + '.gim'), 'wb').write(blob)
+                rows.append((key, f, f'{o:X}', size, md5, first[md5]))
+            o = d.find(b'MIG.00.1PSP', o + 1)
+    with open(os.path.join(out, 'index.tsv'), 'w', encoding='utf-8') as fh:
+        fh.write('key\tsource\toffset\tsize\tmd5\tcopy_of\n')
+        fh.writelines('\t'.join(map(str, r)) + '\n' for r in rows)
+    return rows, skipped
+
+def _norm(rows):
+    return [b''.join(b'\0\0\0\0' if r[i + 3] == 0 else r[i:i + 4] for i in range(0, len(r), 4)) for r in rows]
+
+def roundtrip(folder):
+    """-> [(path, image index, 'bytes'|'pixels'|'FAIL ...'|'unsupported ...')]"""
+    res = []
+    for f in _files([folder]):
+        if not f.endswith('.gim'): continue
+        d = open(f, 'rb').read()
+        for i, im in enumerate(parse(d)):
+            try:
+                w, h, rows = to_rgba(d, im); new = encode(d, im, rows)
+                st = 'bytes' if new == d else 'pixels' if _norm(to_rgba(new, im)[2]) == _norm(rows) else 'FAIL pixels differ'
+            except NotImplementedError as e: st = f'unsupported {e}'
+            except Exception as e: st = f'FAIL {type(e).__name__}: {e}'
+            res.append((f, i, st))
+    return res
+
+def main():
+    sys.stdout.reconfigure(encoding='utf-8')
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('info'); p.add_argument('file'); p.add_argument('png', nargs='?')
+    p = sub.add_parser('scan'); p.add_argument('files', nargs='+'); p.add_argument('--out', default='work/gim')
+    p = sub.add_parser('roundtrip'); p.add_argument('folder', nargs='?', default='work/gim')
+    a = ap.parse_args()
+    if a.cmd == 'info':
+        d = open(a.file, 'rb').read()
+        for i, im in enumerate(parse(d)):
+            print(i, im.w, im.h, FMT.get(im.fmt, im.fmt), 'swz' if im.swz else 'lin', 'pal' if im.pal else '')
+            if a.png and i == 0: save_png(a.png, *to_rgba(d, im))
+    elif a.cmd == 'scan':
+        rows, skipped = scan(a.files, a.out)
+        for key, f, why in skipped: print(f'skipped {key} ({f}): {why}')
+        from collections import Counter
+        uniq = Counter(r[5] for r in rows); multi = sum(v > 1 for v in uniq.values())
+        print(f'{len(rows)} GIMs, {len(uniq)} unique -> {a.out}/ ({multi} with copies: see copy_of in index.tsv; '
+              f'{len(skipped)} skipped)')
+    else:
+        if not os.path.isdir(a.folder): sys.exit(f'{a.folder} not found: run gim.py scan FILES.. --out {a.folder} first')
+        res = roundtrip(a.folder); bad = [r for r in res if r[2].startswith('FAIL')]
+        if not res: sys.exit(f'no .gim images under {a.folder}')
+        for f, i, st in res:
+            if st != 'bytes': print(f'{f} #{i}: {st}')
+        print(f'{len(res)} images: {sum(r[2] == "bytes" for r in res)} byte-identical, '
+              f'{sum(r[2] == "pixels" for r in res)} pixel-identical, {len(bad)} FAIL, '
+              f'{sum(r[2].startswith("unsupported") for r in res)} unsupported')
+        sys.exit(1 if bad else 0)
+
 if __name__ == '__main__':
-    d = open(sys.argv[1], 'rb').read()
-    for i, im in enumerate(parse(d)):
-        print(i, im.w, im.h, FMT.get(im.fmt, im.fmt), 'swz' if im.swz else 'lin', 'pal' if im.pal else '')
-        if len(sys.argv) > 2: save_png(sys.argv[2], *to_rgba(d, im))
+    main()

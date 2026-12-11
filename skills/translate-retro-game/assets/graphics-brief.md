@@ -17,16 +17,15 @@ Do all the drawing yourself; do not dispatch subagents.
   or an emulator, and don't commit. If you need a change to shared code, describe it in your report.
 
 ## Style
-- One font, size and fill per label class, the same one the pilot uses for that class.
-- Full words, no abbreviations to fit; condense (`xscale`) or use the narrow font first. If something still won't fit,
-  report it with the shortest wording you'd accept.
+- Per label class, the pilot's font, size and fill. Full words: condense (`xscale`) or use the narrow font before
+  abbreviating; if it still won't fit, report the shortest wording you'd accept.
 - Match the original's colour, outline or glow and position; inpaint over artwork, don't clear it to a flat colour.
 
 ## Check every image, offline
 - `python -X utf8 $SKILL/scripts/sheet.py EN.png --compare JP.png --zoom 3 --out <scratch>.png` and read it: every
   letter readable, nothing left of the Japanese.
-- `python -X utf8 $SKILL/scripts/rectcover.py JP.png x,y,w,h..` on each clear rect exits 0.
-- No pixel changed outside the rects you declared (the generator's diff check, as the pilot runs it).
+- `python -X utf8 $SKILL/scripts/rectcover.py JP.png x,y,w,h.. --new EN.png` exits 0 (rects cover the Japanese, no
+  pixel changed outside them).
 
 ## Report (your final message)
 Per group: rows done, rows not done and why, new terms (`JP<TAB>EN`), shared-code changes you need.

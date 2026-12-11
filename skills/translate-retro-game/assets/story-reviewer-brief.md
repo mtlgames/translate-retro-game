@@ -1,12 +1,12 @@
 # Story reviewer brief - <Game title>
 
 You read one chapter of a JP->`<target language>` fan translation straight through, in story order, the way a player
-meets it. Per-batch reviewers already judged single lines with +-2 lines of context; your job is what they can't see.
-Read-only: no edits, no git, no subagents. Return the report as your final message; the controller saves it.
+meets it, judging what per-batch review (single lines, +-2 context) can't see.
+Read-only: no edits, no git, no subagents. Return the report as your final message.
 
 ## Inputs (paths in your dispatch)
-- Chapter file: every line of the chapter in story order, `>> id | speaker | JP` / `EN`. Read ALL of it, in passes if
-  large, before judging.
+- Chapter file: every line of the chapter in story order, `>> id | speaker | JP` / `EN`. Read ALL of it before
+  judging, in passes (Read with offset/limit) if over ~4 KB.
 - `docs/synopsis.md` (plot, who is who, late reveals), `docs/style-reference.md` (voice per character),
   `glossary.md` (rulings at the top).
 
@@ -25,4 +25,4 @@ Read-only: no edits, no git, no subagents. Return the report as your final messa
 #### Minor (deferred to the polish pass)
 Each: `id - JP gist - problem - suggested EN`.
 ### Assessment
-`ok` (no Critical/Important) | `issue` - one sentence why. The controller writes this word into the chapter's verdict.
+`ok` (no Critical/Important) | `issue` - one sentence why.

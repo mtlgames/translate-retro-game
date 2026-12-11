@@ -106,3 +106,7 @@ def inpaint(img, box, white_min=170, iters=60):
         cur[fill] = acc[fill] / wsum[fill][:, None]; known = known | fill
     a[y0:y1, x0:x1] = cur
     return Image.fromarray(a.clip(0, 255).astype('uint8'))
+
+
+if __name__ == '__main__':
+    print(__doc__)  # library only: --help or any run prints the API

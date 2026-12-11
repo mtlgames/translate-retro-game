@@ -15,7 +15,7 @@ System from the ROM extension:
                         PPSSPP .ppst states; --sav is a save folder, each run a fresh memstick unless --memstick DIR)
   .cue/.bin/.iso/.chd -> PCSX-Redux (-no-ui; SPU muted, 8x speed; --bios, env PSX_BIOS or tools/bios/scph*.bin (fetch_emu.py psx-bios), else OpenBIOS)
 Route: one step per line, "FRAMES BUTTONS" with BUTTONS "-" (none) or "a+start+up"; "#" starts a comment.
-NDS adds "t128,96" (touch the bottom screen at x,y). PS1 buttons: cross circle square triangle l1 r1 l2 r2 ...
+Button names per system and where saves land: the end of --help.
 The run stops after --frames frames, or when the route ends. Writes DIR/f000120.png..., DIR/final.png, DIR/log.txt.
 --smoke fails (exit 3) when final.png is a single flat colour: the black-screen boot check.
 --sav copies a battery save (.srm/.sav/.dsv) or PS1 memory card (.mcd) into the run fresh each time; the original
@@ -25,8 +25,26 @@ Lua API: L.on_frame(fn(n)), L.log(s), L.shot(name), L.on_exec(..), L.on_read/L.o
 L.dump_ppu(prefix), L.dump_ram(path), plus the emulator's own API. Ready-made probes: scripts/lua/probes/.
 
 Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, other = emulator failure.
+--timeout defaults to max(300, frames/50 + 60) s, frames from --frames or the route.
 Emulator lookup: --emu, then tools/**/<exe> in the current repo (each project keeps its own downloaded copy), then env
 MESEN / DESMUME / PCSX_REDUX / PPSSPP_HEADLESS.
+Paths may be Git Bash style (/c/Users/...): they are read as C:/Users/... on Windows.
+--selfcheck (once per new emulator, before any edits): boots ROM twice to --frames (default 900), once pressing Start
+there, and exits 1 unless both pass --smoke, the Start run's final frame differs from the idle one (input reaches the
+game) and a --script probe's L.log line lands in log.txt (Lua runs; not PSP). Runs land in DIR/idle and DIR/start.
+"""
+EPILOG = """\
+buttons (route steps, --mash-key, play.py presses; combine with +):
+  SNES  a b x y l r start select up down left right
+  GBA   a b l r start select up down left right
+  NDS   a b x y l r start select up down left right lid, t<x>,<y> = touch the bottom screen (0-255, 0-191)
+  PS1   cross circle square triangle l1 r1 l2 r2 start select up down left right
+  PSP   cross circle square triangle ltrigger rtrigger start select up down left right (l/r are rejected)
+where the game's own save lands:
+  Mesen (SNES/GBA)  always copied to DIR/<rom name>.srm (.sav on GBA); a killed run leaves it in DIR/saves-*/
+  DeSmuME           with --sav: DIR/<rom name>.dsv
+  PCSX-Redux        with --sav: DIR/memcard1.mcd; without: the portable memory card beside the exe (kept between runs)
+  PPSSPP            DIR/memstick/PSP/SAVEDATA (fresh each run), or the --memstick DIR you keep
 """
 import argparse, configparser, glob, json, os, re, shutil, struct, subprocess, sys, tempfile, time
 
@@ -142,6 +160,10 @@ def mesen_run(exe, out):
         dst = os.path.join(runtime, os.path.relpath(os.path.abspath(src), source))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if os.path.exists(dst):
+            # a link left by a run whose cleanup failed: while any parallel run executes Mesen, Windows refuses to
+            # delete every link to it, so removing it here crashed the next run in the same --out (play.py steps)
+            if os.path.samefile(src, dst):
+                continue
             os.remove(dst)
         try:
             os.link(src, dst)
@@ -157,6 +179,12 @@ def mesen_run(exe, out):
         with open(config, encoding="utf-8-sig") as f:
             cfg = json.load(f)
     cfg.setdefault("Preferences", {}).update(OverrideSaveDataFolder=True, SaveDataFolder=saves)
+    # Mesen's default fills WRAM/SRAM randomly at power-on: the same route then diverged run to run (tybo, frame 1800)
+    cfg.setdefault("Snes", {}).setdefault("RamPowerOnState", "AllZeros")
+    # Unthrottled, Mesen skips rendering frames that finish within 10 ms of the last one, so a shot showed an older
+    # frame at random (SnesPpu.cpp _skipRender): every frame must render for screenshots to repeat
+    for system in ("Snes", "Gba"):
+        cfg.setdefault(system, {}).setdefault("DisableFrameSkipping", True)
     with open(os.path.join(runtime, "settings.json"), "w", encoding="utf-8") as f:
         json.dump(cfg, f)
     private_exe = os.path.join(runtime, os.path.basename(exe))
@@ -234,9 +262,17 @@ def kill_tree(p):
 
 
 def to_png(path):
-    """DeSmuME .gd (big-endian header, ARGB) and the PCSX driver's .psx (w, h, bpp + 15/24-bit pixels) -> .png."""
+    """DeSmuME .gd (big-endian header, ARGB), Mesen .mraw (<w, h, ARGB uint32 LE) and the PCSX driver's .psx
+    (w, h, bpp + 15/24-bit pixels) -> .png."""
     d = open(path, "rb").read()
-    if path.endswith(".gd"):
+    if path.endswith(".mraw"):
+        w, h = struct.unpack("<HH", d[:4])
+        rows = []
+        for y in range(h):
+            src, rgb = d[4 + y * w * 4:4 + (y + 1) * w * 4], bytearray(w * 3)
+            rgb[0::3], rgb[1::3], rgb[2::3] = src[2::4], src[1::4], src[0::4]
+            rows.append(bytes(rgb))
+    elif path.endswith(".gd"):
         w, h = struct.unpack(">HH", d[2:6])
         rows = []
         for y in range(h):
@@ -305,6 +341,10 @@ def run(a):
         sys.exit("give --route, --route-str or --frames")
     exe = a.emu
     exe = exe or find_emu(system)
+    tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
+    if system == "nds" and os.path.normcase(os.path.realpath(exe)).startswith(tmp):
+        sys.exit(f"{exe}: DeSmuME under the system temp dir switches to a per-user settings path and crashes at "
+                 "start; keep the game repo (or --emu) outside it")
     mesen = os.path.basename(exe).lower().startswith("mesen")
     if mesen and system == "gba" and not os.path.exists(os.path.join(os.path.dirname(exe), "Firmware", "gba_bios.bin")):
         sys.exit("Mesen has no built-in GBA BIOS (games boot black): run scripts/fetch_emu.py gba-bios "
@@ -450,7 +490,7 @@ def run(a):
         rc = 2
     elif rc not in (0, 124) and stdout.strip():
         print("\n".join(stdout.strip().splitlines()[-10:]))
-    for raw in glob.glob(os.path.join(out, "*.gd")) + glob.glob(os.path.join(out, "*.psx")):
+    for raw in [f for ext in ("gd", "psx", "mraw") for f in glob.glob(os.path.join(out, f"*.{ext}"))]:
         to_png(raw)
     if system == "nds" and not dsfork and a.state_out:
         slot = os.path.join(out, f"{stem}.ds{DS_SLOT_OUT}")
@@ -472,8 +512,59 @@ def run(a):
     return rc
 
 
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def winpath(p):
+    """Git Bash /c/x -> C:/x: Windows Python would read /c/x as C:\\c\\x."""
+    return re.sub(r"^/([a-zA-Z])(/|$)", lambda m: m.group(1).upper() + ":/", p) if p and os.name == "nt" else p
+
+
+def default_timeout(a):
+    """A fixed 300 s killed a ~30,000-frame run (exit 124): scale with the run's length."""
+    n = a.frames or 0
+    if not n and a.route_str:
+        n = sum(int(s.split()[0]) for s in a.route_str.split(";") if s.strip())
+    elif not n and a.route:
+        n = sum(k for k, _ in read_route(a.route))
+    return max(300, n // 50 + 60)
+
+
+def case_clash(out):
+    """Windows folders ignore case: an existing work/qa/Menu is the --out work/qa/menu, and this run overwrites it."""
+    parent, name = os.path.split(os.path.abspath(out))
+    if os.name == "nt" and os.path.isdir(parent):
+        return next((n for n in os.listdir(parent) if n.lower() == name.lower() and n != name), None)
+
+
+def selfcheck(a):
+    """setup.md's done-when in one call: boots (smoke), Start changes the screen, a Lua probe's log line lands."""
+    out = os.path.abspath(a.out)
+    lua = not (os.path.splitext(a.rom)[1].lower() in (".iso", ".cso") and is_psp(a.rom))  # PPSSPP has no Lua
+    os.makedirs(out, exist_ok=True)
+    probe = os.path.join(out, "selfcheck_probe.lua")
+    with open(probe, "w") as f:
+        f.write('L.log("SELFCHECK lua ok")\n')
+    wait, rc = a.frames or 900, {}
+    for name, r in (("idle", f"{wait + 246} -"), ("start", f"{wait} -;6 start;240 -")):
+        b = argparse.Namespace(**vars(a))
+        # only the Start run must show content: the idle run may sit on a black fade or attract-mode gap at that frame
+        b.out, b.route, b.route_str, b.frames, b.smoke, b.sheet = os.path.join(out, name), None, r, None, name == "start", False
+        b.shots, b.shot_every, b.state_every, b.state_in, b.state_out, b.mash = None, 0, 0, None, None, 0
+        b.script = (a.script or []) + ([probe] if lua else [])
+        rc[name] = run(b)
+    fails = [f"{n} run: exit {c}" for n, c in rc.items() if c]
+    if not fails:
+        finals = [sheetmod.read_png(os.path.join(out, n, "final.png")) for n in ("idle", "start")]
+        if sheetmod.diff(*finals) == 0:
+            fails.append(f"Start at frame {wait} changed nothing: input doesn't reach the game, or press later "
+                         "(--frames) on a screen that takes Start")
+        log = os.path.join(out, "start", "log.txt")
+        if lua and "SELFCHECK lua ok" not in (open(log, encoding="utf-8").read() if os.path.exists(log) else ""):
+            fails.append("the probe's L.log line is missing from start/log.txt: --script Lua doesn't run")
+    print("SELFCHECK " + ("FAIL\n  " + "\n  ".join(fails) if fails else "ok: boots, input, " + ("Lua" if lua else "no Lua (PSP)")))
+    return 1 if fails else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("rom")
     ap.add_argument("--out", required=True)
     ap.add_argument("--route")
@@ -494,9 +585,23 @@ if __name__ == "__main__":
     ap.add_argument("--bios", help="PS1 BIOS image (else env PSX_BIOS, else tools/bios/scph*.bin, else PCSX-Redux's OpenBIOS)")
     ap.add_argument("--debugger", action="store_true",
                     help="PS1/NDS: interpreter, no JIT. Needed for PS1 hooks and stock-DeSmuME L.on_exec (not the QA fork)")
-    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--timeout", type=int, help="wall-clock seconds (default max(300, frames/50 + 60))")
     ap.add_argument("--sheet", action="store_true")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--selfcheck", action="store_true", help="emulator, input and Lua check (see above); exit 1 on failure")
     ap.add_argument("--show", action="store_true", help="Windows: leave the emulator window visible (else it starts minimized; PS1 has no window either way)")
     ap.add_argument("--memstick", help="PSP: keep the memstick in DIR across runs (default: a fresh one per run)")
-    sys.exit(run(ap.parse_args()))
+    a = ap.parse_args(argv)
+    for k in ("rom", "out", "route", "state_in", "state_out", "sav", "emu", "bios", "memstick"):
+        setattr(a, k, winpath(getattr(a, k)))
+    a.script = [winpath(s) for s in a.script or []] or None
+    if a.timeout is None:
+        a.timeout = default_timeout(a)
+    if (other := case_clash(a.out)):
+        print(f"warning: --out {a.out} is the existing folder {other} (Windows ignores case): this run overwrites it",
+              file=sys.stderr)
+    return selfcheck(a) if a.selfcheck else run(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

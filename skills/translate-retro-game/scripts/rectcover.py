@@ -1,7 +1,7 @@
 """Does each text rect cover all of the original's text? Finds strokes that start inside a rect and run past its edge,
 so a clear-and-redraw doesn't leave a dakuten, a tail or a glyph's edge behind (they show as stray pixels in game).
 
-    python rectcover.py ORIGINAL.png x,y,w,h [x,y,w,h ...] [--pad 4] [--diff 0]
+    python rectcover.py ORIGINAL.png x,y,w,h [x,y,w,h ...] [--pad 4] [--diff 0] [--new ENGLISH.png]
 
 Run it on the original, Japanese image (a TIM or tile sheet exported to PNG, or a screenshot), never the English one.
 Per row, the background is the commonest value of the --pad margin beside the rect (rows above and below: the whole
@@ -10,6 +10,10 @@ from it in some channel (0 for indexed art exported exactly; 30-40 for screensho
 rect counts as the rect's text. Prints, for each rect, how far its text runs past each edge and the rect that covers
 it. Exit 1 if any rect needs to grow. A stroke that reaches the widened window's border is the art's own (a frame, a
 character) and is reported as "joins art" without failing: check those by eye.
+--new ENGLISH.png: also diff the redrawn image against the original (same size, RGBA compared exactly) and list every
+pixel that changed outside all the rects; exit 1 if any did (art lost outside the text: logo letters, a frame).
+
+Library: outside(old, new, rects) on two 2D lists of pixel values gives the changed (x, y) outside every rect.
 
 Library: spill(px, rect, pad=4, diff=0) on a 2D list of values (palette indices, or RGB tuples) gives
 (left, right, top, bottom, joins_art), each side in pixels past the rect.
@@ -71,21 +75,47 @@ def check(px, rects, pad=4, diff=0, out=print):
     return rc
 
 
+def outside(old, new, rects):
+    """(x, y) of every pixel that differs between old and new and lies in none of rects."""
+    return [(i, j) for j, (ro, rn) in enumerate(zip(old, new)) for i, (p, q) in enumerate(zip(ro, rn))
+            if p != q and not any(x <= i < x + w and y <= j < y + h for x, y, w, h in rects)]
+
+
+def load(path):
+    """(w, h, rows of RGBA tuples)."""
+    from sheet import read_png
+    w, h, bpp, rows = read_png(path)
+    return w, h, [[tuple(r[i * bpp:i * bpp + 3]) + ((r[i * bpp + 3],) if bpp == 4 else (255,)) for i in range(w)]
+                  for r in rows]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("png")
     ap.add_argument("rects", nargs="+", help="x,y,w,h")
     ap.add_argument("--pad", type=int, default=4)
     ap.add_argument("--diff", type=int, default=0)
+    ap.add_argument("--new", help="the redrawn image: fail on any pixel changed outside the rects")
     a = ap.parse_args()
-    from sheet import read_png
-    w, h, bpp, rows = read_png(a.png)
-    px = [[tuple(r[i * bpp:i * bpp + 3]) for i in range(w)] for r in rows]
+    w, h, rgba = load(a.png)
+    px = [[p[:3] for p in r] for r in rgba]
     rects = [tuple(int(v) for v in s.split(",")) for s in a.rects]
     for r in rects:
         if r[0] < 0 or r[1] < 0 or r[0] + r[2] > w or r[1] + r[3] > h:
             raise SystemExit(f"{r} is outside the {w}x{h} image")
-    sys.exit(check(px, rects, a.pad, a.diff))
+    rc = check(px, rects, a.pad, a.diff)
+    if a.new:
+        nw, nh, new = load(a.new)
+        if (nw, nh) != (w, h):
+            raise SystemExit(f"{a.new} is {nw}x{nh}, the original is {w}x{h}")
+        bad = outside(rgba, new, rects)
+        for x, y in bad[:50]:
+            print(f"changed outside the rects: ({x},{y}) {rgba[y][x]} -> {new[y][x]}")
+        if len(bad) > 50:
+            print(f"... and {len(bad) - 50} more")
+        print(f"{a.new}: {len(bad)} pixels changed outside the rects")
+        rc = rc or (1 if bad else 0)
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

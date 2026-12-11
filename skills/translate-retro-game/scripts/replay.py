@@ -45,7 +45,11 @@ def main(argv=None):
     ap.add_argument('--no-verify', action='store_true')
     a = ap.parse_args(argv)
     rec = Path(a.rec).resolve()
+    if not (rec / 'meta.json').exists():
+        ap.error(f'{rec}: no meta.json, not a record.py recording')
     meta = json.loads((rec / 'meta.json').read_text())
+    if emu.SYSTEMS.get(Path(a.rom or meta['rom']).suffix.lower()) != 'psx':
+        ap.error('PS1 only: replay a Mesen/DeSmuME route with emu.py --route')
     route = rec / 'route.txt'
     frames = sum(n for n, _ in emu.read_route(str(route)))
     cmd = [sys.executable, '-X', 'utf8', str(HERE / 'emu.py'), a.rom or meta['rom'], '--out', a.out, '--route', str(route),

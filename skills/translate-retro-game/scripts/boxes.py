@@ -1,6 +1,7 @@
 """Box gate: every text group has a measured box with a shot, and every English line fits the box it lands in.
 
     python -X utf8 boxes.py TEXT.tsv BOXES.tsv [--root .]
+    python -X utf8 boxes.py TEXT.tsv BOXES.tsv --widest 3 [--widths WIDTHS.tsv]   stress/torture picks, exit 0
 
 TEXT.tsv   one "id<TAB>group<TAB>jp<TAB>en" per string, written by the project (newlines as the two characters \\n).
            group = the box the string is drawn in: a table column, a window type, a menu field. One string shown in
@@ -84,13 +85,46 @@ def problems(text_rows, box_rows, root="."):
     return out
 
 
+def widest(text_rows, box_rows, n, px=None):
+    """The n widest English strings per group, by the group's measure: pixels from px (char -> width; unknown
+    chars count as the widest) for px groups when given, else cells of the longest line."""
+    wraps = {r[0]: r[1] for r in box_rows}
+    groups = defaultdict(list)
+    for id_, group, _, en, *_ in text_rows:
+        groups[group].append((id_, en))
+    big = max(px.values(), default=0) if px else 0
+    out = []
+    for group, rows in sorted(groups.items()):
+        unit = "px" if px and wraps.get(group) == "px" else "cells"
+        if unit == "px":
+            measure = lambda s: max(sum(px.get(c, big) for c in line) for line in s.replace("\\n", "\n").split("\n"))  # noqa: E731
+        else:
+            measure = longest
+        for id_, en in sorted(rows, key=lambda r: -measure(r[1]))[:n]:
+            out.append(f"{group}\t{measure(en)} {unit}\t{id_}\t{en}")
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("text")
     ap.add_argument("boxes")
     ap.add_argument("--root", default=".", help="base for shot paths (default: current directory)")
+    ap.add_argument("--widest", type=int, metavar="N", help="list the N widest English strings per group (stress "
+                    "and torture cases) instead of checking")
+    ap.add_argument("--widths", help='with --widest: "char<TAB>px" per line, the build\'s width table; px groups '
+                    "rank by pixels (else cells)")
     a = ap.parse_args(argv)
-    bad = problems(read_tsv(a.text, 4), read_tsv(a.boxes, 4), a.root)
+    if a.widest:
+        px = {}
+        for line in open(a.widths, encoding="utf-8") if a.widths else []:
+            c, _, w = line.rstrip("\r\n").partition("\t")  # no comment lines: "#" is a glyph too
+            if w.strip():
+                px[c] = int(w)
+        for line in widest(read_tsv(a.text, 4), read_tsv(a.boxes, 4), a.widest, px):
+            print(line)
+        return 0
+    bad =problems(read_tsv(a.text, 4), read_tsv(a.boxes, 4), a.root)
     for p in bad:
         print(p)
     print(f"boxes: {len(bad)} problems")

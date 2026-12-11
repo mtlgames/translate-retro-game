@@ -1,0 +1,191 @@
+"""setup_repo.py, doctor.py and assets/release.py on throwaway git repos; no network, no emulator."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+SKILL = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+import doctor
+import setup_repo
+
+AGENTS = """# Game
+- Build:    `python -X utf8 build.py`
+- Check:    `python -X utf8 -m pytest -q`
+- Smoke:    `python -X utf8 smoke.py`
+- Release:  `python -X utf8 tools/release.py --version 1.0`
+"""
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
+
+
+def quiet(fn, *a, **kw):
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        try:
+            rc = fn(*a, **kw)
+        except SystemExit as e:
+            rc = e.code
+    return rc, out.getvalue()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
+        git(self.repo, "init", "-q")
+        git(self.repo, "config", "user.name", "t")
+        git(self.repo, "config", "user.email", "t@t")
+        (self.repo / "rom").mkdir()
+        (self.repo / "rom/game.sfc").write_bytes(bytes(range(256)) * 4)
+
+
+class SetupDoctor(Base):
+    def test_setup_is_idempotent_and_doctor_passes(self):
+        (self.repo / ".gitignore").write_text("notes/\n__pycache__/\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps(
+            {"enabledPlugins": {"x": True}, "permissions": {"deny": ["Bash(rm:*)"]}, "env": {"PYTHONUTF8": "0"}}))
+        args = dict(check="python -X utf8 -m pytest -q tests", rom="rom/game.sfc", claude=True, hooks=True,
+                    skill_path=str(SKILL))
+        _, out = quiet(setup_repo.setup, self.repo, **args)
+        self.assertIn("core.hooksPath", out)
+        self.assertEqual(quiet(setup_repo.setup, self.repo, **args)[1].strip(), "no changes: already set up")
+
+        hook = (self.repo / "tools/hooks/pre-commit").read_text()
+        self.assertIn("CHECK='python -X utf8 -m pytest -q tests'\n", hook)
+        self.assertNotIn("\r", hook)
+        ignore = (self.repo / ".gitignore").read_text().splitlines()
+        self.assertEqual(ignore[0], "notes/")
+        self.assertLess(ignore.index("tools/*/"), ignore.index("!tools/hooks/"))
+        self.assertIn("*.sfc binary", (self.repo / ".gitattributes").read_text())
+        self.assertTrue((self.repo / "rom.sha1").read_text().endswith("  rom/game.sfc\n"))
+        s = json.loads((self.repo / ".claude/settings.json").read_text())
+        self.assertEqual(s["enabledPlugins"], {"x": True})
+        self.assertEqual(s["env"]["PYTHONUTF8"], "0")  # the repo's own value wins
+        self.assertEqual(s["permissions"]["deny"], ["Bash(rm:*)", "WebFetch(domain:tcrf.net)"])
+        guard = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(guard, f'python "{SKILL.as_posix()}/scripts/hooks/guard_bash.py"')
+
+        # a check run without --check keeps the repo's CHECK
+        quiet(setup_repo.setup, self.repo)
+        self.assertIn("pytest -q tests'", (self.repo / "tools/hooks/pre-commit").read_text())
+
+        rc, out = quiet(doctor.doctor, self.repo)
+        self.assertEqual(rc, 1)  # nothing committed, no instructions file
+        self.assertIn("FAIL  hook committed", out)
+        self.assertIn("FAIL  instructions", out)
+
+        (self.repo / "AGENTS.md").write_text(AGENTS)
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_ok.py").write_text("def test_ok():\n    pass\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--no-verify", "-m", "setup")  # the temp repo's hook would run pytest here
+        with mock.patch.dict(os.environ, TRANSLATE_SKILL=str(SKILL)):
+            rc, out = quiet(doctor.doctor, self.repo, use_guard=True, smoke_cmd="exit 0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PASS  hook rejects", out)
+        self.assertEqual(list(self.repo.glob("tests/**/test_doctor_canary*")), [])
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
+
+    def test_doctor_flags_placeholders_and_bad_dump(self):
+        quiet(setup_repo.setup, self.repo, rom="rom/game.sfc")
+        (self.repo / "AGENTS.md").write_text(AGENTS.replace("`python -X utf8 build.py`", "`<python build.py>`"))
+        (self.repo / "rom/game.sfc").write_bytes(b"patched")
+        self.assertEqual(doctor.instructions(self.repo), (False, "build: placeholder left"))
+        self.assertEqual(doctor.rom_sha1(self.repo), (False, "rom/game.sfc: sha1 differs"))
+
+    def test_crlf_index_skips_gitattributes(self):
+        (self.repo / "a.txt").write_bytes(b"x\r\n")
+        git(self.repo, "-c", "core.autocrlf=false", "add", "a.txt")
+        _, out = quiet(setup_repo.setup, self.repo)
+        self.assertIn(".gitattributes skipped", out)
+        self.assertFalse((self.repo / ".gitattributes").exists())
+
+
+class Release(Base):
+    def setUp(self):
+        super().setUp()
+        (self.repo / "tools").mkdir()
+        shutil.copy(SKILL / "assets/skill.py", self.repo / "tools/skill.py")
+        shutil.copy(SKILL / "assets/release.py", self.repo / "tools/release.py")
+        spec = importlib.util.spec_from_file_location("release", self.repo / "tools/release.py")
+        self.rel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.rel)
+        build = "import shutil; shutil.copy('rom/game.sfc', 'build/game_en.sfc'); open('build/game_en.sfc', 'ab').write(b'EN')"
+        (self.repo / "build").mkdir()
+        self.rel.STEPS = {k: [] for k in self.rel.STEPS}
+        self.rel.STEPS["build"] = [sys.executable, "-c", build]
+        (self.repo / "README.md").write_text("# Real Game\n")
+        quiet(setup_repo.setup, self.repo, rom="rom/game.sfc")
+        patcher = mock.patch.dict(os.environ, TRANSLATE_SKILL=str(SKILL))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def release(self, *argv):
+        return quiet(self.rel.main, list(argv))
+
+    def test_help_does_nothing(self):
+        self.assertEqual(self.release("--help")[0], 0)
+        self.assertFalse((self.repo / "build/game_en.sfc").exists())
+
+    def test_release_chain(self):
+        rc, out = self.release("--version", "1.0")
+        self.assertIn("qa_gate: no work/qa/", rc)
+        self.assertFalse((self.repo / "release").exists())
+
+        rc, out = self.release("--version", "1.0", "--skip-tour")
+        self.assertIsNone(rc, out)
+        with zipfile.ZipFile(self.repo / "release/Game_EN_v1.0.zip") as z:
+            self.assertEqual(sorted(z.namelist()), ["Game_EN_v1.0.bps", "README.md"])
+        self.assertIn("already exist", self.release("--version", "1.0", "--skip-tour")[0])
+        self.assertIsNone(self.release("--version", "1.0", "--skip-tour", "--force")[0])
+
+    def test_gates_stop_the_chain(self):
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/polish.md").write_text("- [x] done\n- [ ] title logo\n")
+        self.assertIn("stopped at polish: 1 unticked", self.release("--version", "2.0", "--skip-tour")[0])
+        (self.repo / "docs/polish.md").write_text("- [x] done\n")
+        (self.repo / "README.md").write_text("# <Game title>\n")
+        self.assertIn("stopped at readme: README.md still has template placeholders: <Game title>",
+                      self.release("--version", "2.0", "--skip-tour")[0])
+        (self.repo / "README.md").write_text("# Real Game\n")
+        self.rel.STEPS["tests"] = [sys.executable, "-c", "raise SystemExit(3)"]
+        self.assertEqual(self.release("--version", "2.0", "--skip-tour")[0], "release stopped at tests: exit 3")
+        self.rel.STEPS["tests"] = None
+        self.assertIn("STEPS['tests'] is not filled in", self.release("--version", "2.0", "--skip-tour")[0])
+        self.assertFalse((self.repo / "release").exists())
+
+    def test_xdelta_resolves_from_repo_root(self):
+        fetched = self.repo / "tools/xdelta3/xdelta3-3.1.0-x86_64.exe"
+        fetched.parent.mkdir()
+        fetched.write_bytes(b"")
+        self.assertEqual(self.rel.xdelta(), str(fetched))  # default "xdelta3": fetch_emu.py's versioned exe
+        self.rel.XDELTA = "bin/xd.exe"
+        (self.repo / "bin").mkdir()
+        (self.repo / "bin/xd.exe").write_bytes(b"")
+        self.assertEqual(self.rel.xdelta(), str(self.repo / "bin/xd.exe"))  # from the repo root, whatever the cwd
+        shutil.rmtree(self.repo / "tools/xdelta3")
+        self.rel.XDELTA = "no-such-xdelta3"
+        with self.assertRaisesRegex(SystemExit, "fetch_emu.py xdelta3"):
+            self.rel.xdelta()
+
+    def test_retired_manifest_is_ignored(self):
+        (self.repo / "work/qa/p1").mkdir(parents=True)
+        (self.repo / "work/qa/p1/manifest.tsv.retired").write_text("")
+        self.assertIn("no work/qa/", self.release("--version", "1.0")[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

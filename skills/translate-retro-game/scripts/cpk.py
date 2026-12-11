@@ -1,7 +1,7 @@
 """CRI CPK archive reader/rebuilder (header, TOC and ETOC are patched in place, file data is re-laid out).
-usage: cpk.py list CPK | cpk.py info CPK | cpk.py rebuild CPK OUT NAME=FILE [NAME=FILE ...]   (NAME = file name inside the CPK)
+usage: cpk.py list CPK | cpk.py info CPK | cpk.py rebuild CPK OUT NAME=FILE [NAME=FILE ...]   (NAME = file name inside the CPK, or DIR/NAME as `list` prints it)
 Library: open_cpk(path) -> (info, [Entry]);  rebuild(cpk_path, {name: bytes}) -> bytes"""
-import struct, sys
+import argparse, struct
 from collections import namedtuple
 
 Entry = namedtuple('Entry', 'dir name off size csize id')
@@ -79,17 +79,22 @@ def rebuild(path, repl):
     f.seek(r['TocOffset']); tb = bytearray(f.read(r['TocSize']))
     content = min(r['ContentOffset'], r['TocOffset'])
     order = sorted(range(len(ents)), key=lambda i: ents[i].off)
+    keys = lambda e: (e.name, f'{e.dir}/{e.name}' if e.dir else e.name)   # NAME, or DIR/NAME as `list` prints it
+    unknown = set(repl) - {k for e in ents for k in keys(e)}
+    if unknown: raise ValueError(f'not in the CPK: {", ".join(sorted(unknown))}')
     out = bytearray(); newoff = {}; pos = r['ContentOffset'] - content   # relative to `content`
-    newfiles = {}
+    newfiles = {}; replaced = set()
     for i in order:
         e = ents[i]
-        if e.name in repl: data = repl[e.name]
+        k = next((k for k in reversed(keys(e)) if k in repl), None)
+        if k is not None: data = repl[k]; replaced.add(i)
         else: f.seek(e.off); data = f.read(e.csize)
         newfiles[i] = len(data)
         newoff[i] = pos; out += data
         pad = 0 if i == order[-1] else -len(data) % r['Align']; out += b'\0' * pad; pos += len(data) + pad
     for i, e in enumerate(ents):
-        toc.set(tb, i, 'FileOffset', newoff[i]); toc.set(tb, i, 'FileSize', newfiles[i]); toc.set(tb, i, 'ExtractSize', newfiles[i])
+        toc.set(tb, i, 'FileOffset', newoff[i]); toc.set(tb, i, 'FileSize', newfiles[i])
+        if i in replaced: toc.set(tb, i, 'ExtractSize', newfiles[i])   # stored raw; a kept compressed file keeps its own
     # leading region (header, TOC, GTOC, padding) copied, then the new content
     f.seek(0); head = bytearray(f.read(r['ContentOffset']))
     head[r['TocOffset']:r['TocOffset'] + len(tb)] = tb
@@ -108,12 +113,18 @@ def rebuild(path, repl):
     return bytes(head) + bytes(out) + tail
 
 if __name__ == '__main__':
-    cmd, path = sys.argv[1], sys.argv[2]
-    info, ents = open_cpk(path)
-    if cmd == 'info':
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    for c in ('list', 'info', 'rebuild'): sub.add_parser(c).add_argument('cpk')
+    sub.choices['rebuild'].add_argument('out'); sub.choices['rebuild'].add_argument('repl', nargs='*', metavar='NAME=FILE')
+    a = ap.parse_args()
+    info, ents = open_cpk(a.cpk)
+    if a.cmd == 'info':
         for k, v in info.items(): print(k, v)
-    elif cmd == 'list':
+    elif a.cmd == 'list':
         for e in ents: print(f'{e.off:10d} {e.csize:9d} {e.size:9d} {e.dir}/{e.name}')
-    elif cmd == 'rebuild':
-        repl = {a.split('=')[0]: open(a.split('=', 1)[1], 'rb').read() for a in sys.argv[4:]}
-        open(sys.argv[3], 'wb').write(rebuild(path, repl))
+    elif a.cmd == 'rebuild':
+        repl = {r.split('=')[0]: open(r.split('=', 1)[1], 'rb').read() for r in a.repl}
+        try: data = rebuild(a.cpk, repl)
+        except ValueError as e: raise SystemExit(str(e))
+        open(a.out, 'wb').write(data)

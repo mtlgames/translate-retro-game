@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: snes-qa-after-font-change
+expected_outcome: |
+  Cold boot smoke, full re-tour (font change invalidates all scenes), zoomed text-box crops, read-only visual-QA subagents gated by qa_gate.py, inkbox on centred boxes, torture line, text coverage.

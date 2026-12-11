@@ -9,6 +9,7 @@
    tests committed.
 4. `gh release create|upload` while `qa_gate.py check` fails on work/qa/ (see release_gate).
 5. A release, or making a repo public, while README.md still has the template's placeholders (see readme_gate).
+6. `emu.py ... | tail` (or head/Select-Object): the pipe's exit code is tail's, so a failed --smoke looked passed.
 
 Reading and analysis scripts (heredoc or -c) stay allowed; writing a source file goes through the file-edit tool.
 Exit 2 + stderr = the call is blocked and the message is shown to the agent. Copy this file to the repo's
@@ -44,6 +45,9 @@ RULES = [
                 r"[^;]*git\s+commit", re.I),
      "A pipe hides the test exit code, so this would commit on failing tests. Run the tests on their own, check "
      "the result, then commit."),
+    (re.compile(r"\bemu\.py\b(?:[^;&|\n]|&(?!&))*\|(?!\|)\s*(tail|head|Select-Object|select)\b", re.I),
+     "Piping emu.py through tail/head/Select-Object hides its exit code, so a failed --smoke reads as a pass. Run "
+     "it on its own (or redirect to a file) and read the exit code."),
 ]
 
 
@@ -121,6 +125,8 @@ if __name__ == "__main__":
             "$s = (Get-Content a.txt -Raw).Replace(\"x`n\", \"y`n\")",
             "python -m pytest -q 2>&1 | tail -1 && git add . && git commit -m x",
             "python tools/check.py | Select-Object -Last 2 && git commit -m x",
+            "python -X utf8 \"$S/scripts/emu.py\" build/g.sfc --out work/qa/smoke --smoke 2>&1 | tail -5",
+            "python emu.py build/g.gba --smoke | Select-Object -Last 3",
         ]
         ok = [
             "python - <<'EOF'\nimport json\nprint(len(open('a.json').read().split('\\n')))\nEOF",
@@ -132,6 +138,8 @@ if __name__ == "__main__":
             "cat > /tmp/route.txt <<'EOF'\n900 -\nEOF",
             "Get-Content tools/build.py | Select-Object -First 5",
             "Set-Content work/route.txt '900 -'",
+            "python emu.py build/g.sfc --smoke > work/smoke.log; tail -5 work/smoke.log",
+            "python emu.py build/g.sfc --smoke --headless || head work/smoke.log",
         ]
         for c in bad:
             assert check(c), c

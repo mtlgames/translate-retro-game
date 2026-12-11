@@ -9,6 +9,8 @@ local fork = gui.savepng ~= nil
 local logf = assert(io.open(OUT .. "log.txt", "w"))
 function L.log(s) logf:write(tostring(s) .. "\n"); logf:flush() end
 function L.shot(name)
+  -- without it the first ~0.5 s after a boot or state load (90-190 frames under JIT) shoot a stale greyed frame
+  if emu.redraw then emu.redraw() end
   if fork then gui.savepng(OUT .. name); return end
   local f = assert(io.open(OUT .. (name:gsub("%.png$", ".gd")), "wb"))
   f:write(gui.gdscreenshot()); f:close()

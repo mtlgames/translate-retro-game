@@ -94,6 +94,8 @@ def selftest():
 def main(argv):
 	if argv[1:] == ["--selftest"]:
 		return selftest()
+	if argv[1:2] in (["-h"], ["--help"]):
+		return print(__doc__)
 	args, writes = argv[1:], []
 	if "--writes" in args:
 		i = args.index("--writes")

@@ -1,0 +1,196 @@
+"""emu.py path/timeout/selfcheck helpers, play.py shot-pixel touches, scenes.py and freeze.py with a faked emu.py."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, SCRIPTS)
+import emu  # noqa: E402
+import freeze  # noqa: E402
+import play  # noqa: E402
+import scenes  # noqa: E402
+import sheet  # noqa: E402
+
+
+def png(path, rgb=(0, 0, 0), dot=None):
+    rows = [bytearray(bytes(rgb) * 4) for _ in range(4)]
+    if dot:
+        rows[0][0:3] = bytes(dot)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    sheet.write_png(path, 4, 4, [bytes(r) for r in rows])
+
+
+class EmuTest(unittest.TestCase):
+    def test_winpath(self):
+        with patch.object(emu.os, "name", "nt"):
+            self.assertEqual(emu.winpath("/c/Users/x.sfc"), "C:/Users/x.sfc")
+            self.assertEqual(emu.winpath("/d"), "D:/")
+            self.assertEqual(emu.winpath("/tmp/x"), "/tmp/x")
+            self.assertEqual(emu.winpath("rom/game.sfc"), "rom/game.sfc")
+            self.assertIsNone(emu.winpath(None))
+
+    def test_main_converts_paths_and_defaults_timeout(self):
+        got = {}
+        with patch.object(emu.os, "name", "nt"), patch.object(emu, "case_clash", lambda out: None), \
+                patch.object(emu, "run", lambda a: got.setdefault("a", a) and 0):
+            emu.main(["/c/r/game.sfc", "--out", "/c/w/qa", "--script", "/c/s.lua", "--sav", "/c/s.srm",
+                      "--frames", "30000"])
+        a = got["a"]
+        self.assertEqual((a.rom, a.out, a.script, a.sav), ("C:/r/game.sfc", "C:/w/qa", ["C:/s.lua"], "C:/s.srm"))
+        self.assertEqual(a.timeout, 660)
+        with patch.object(emu, "run", lambda a: got.update(a=a) or 0):
+            emu.main(["g.sfc", "--out", "o", "--route-str", "900 -;4 start", "--timeout", "50"])
+            self.assertEqual(got["a"].timeout, 50)
+            emu.main(["g.sfc", "--out", "o", "--route-str", "900 -;4 start"])
+            self.assertEqual(got["a"].timeout, 300)
+
+    @unittest.skipUnless(os.name == "nt", "case-insensitive folders")
+    def test_case_clash(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "Menu"))
+            self.assertEqual(emu.case_clash(os.path.join(d, "menu")), "Menu")
+            self.assertIsNone(emu.case_clash(os.path.join(d, "Menu")))
+            self.assertIsNone(emu.case_clash(os.path.join(d, "other")))
+
+    def test_desmume_in_temp_refused(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            a = SimpleNamespace(state_in=None, rom="game.nds", route=None, route_str=None, frames=1,
+                                emu=os.path.join(d, "DeSmuME.exe"))
+            with self.assertRaisesRegex(SystemExit, "temp dir"):
+                emu.run(a)
+
+    def test_help_lists_buttons_and_saves(self):
+        r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SCRIPTS, "emu.py"), "--help"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0)
+        for s in ("ltrigger", "memcard1.mcd", "--selfcheck", "t<x>,<y>"):
+            self.assertIn(s, r.stdout)
+
+    def selfcheck(self, same, log_line, rc=0):
+        def fake_run(b):
+            png(os.path.join(b.out, "final.png"), dot=None if same or "start" not in b.route_str else (255, 0, 0))
+            with open(os.path.join(b.out, "log.txt"), "w") as f:
+                f.write(log_line)
+            return rc
+        with tempfile.TemporaryDirectory() as d, patch.object(emu, "run", fake_run):
+            a = emu.argparse.Namespace(rom="g.sfc", out=d, frames=None, script=None)
+            return emu.selfcheck(a)
+
+    def test_selfcheck(self):
+        self.assertEqual(self.selfcheck(False, "SELFCHECK lua ok\n"), 0)
+        self.assertEqual(self.selfcheck(True, "SELFCHECK lua ok\n"), 1)   # Start changed nothing
+        self.assertEqual(self.selfcheck(False, ""), 1)                     # probe never logged
+        self.assertEqual(self.selfcheck(False, "SELFCHECK lua ok\n", rc=3), 1)
+
+
+class PlayTest(unittest.TestCase):
+    def test_shot_pixel_touch(self):
+        self.assertEqual(play.route(["T100,500*30", "a+T0,767"], 20, 60), "30 t50,58;20 -;6 a+t0,191;60 -")
+        self.assertEqual(play.route(["t5,6"], 20, 60), "6 t5,6;60 -")
+        with self.assertRaises(SystemExit):
+            play.route(["T100,300"], 20, 60)  # top screen
+
+    def test_back_drops_undone_steps_from_route(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "rom.txt"), "w").write("game.nds")
+            with open(os.path.join(d, "log.tsv"), "w", encoding="utf-8") as f:
+                for k, r in enumerate(["60 -", "6 a;10 -", "6 b;10 -"]):
+                    png(os.path.join(d, f"{k:04d}.png"))
+                    f.write(f"{k:04d}\tx\t{r}\n")
+            play_py = [sys.executable, "-X", "utf8", os.path.join(SCRIPTS, "play.py"), d]
+            subprocess.run(play_py + ["--back", "1"], check=True, capture_output=True)
+            r = subprocess.run(play_py + ["--route"], capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.strip(), "60 -;6 a;10 -")
+
+    def test_s9x_help(self):
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "s9x_state.py"), "--help"], capture_output=True)
+        self.assertEqual(r.returncode, 0)
+
+
+class ScenesTest(unittest.TestCase):
+    def fake(self, outcome):
+        """emu_run stand-in: outcome(name) -> (rc, last log mark or None)."""
+        def run(rom, out, *args):
+            name = os.path.basename(out)
+            rc, mark = outcome(name)
+            png(os.path.join(out, "final.png"))
+            with open(os.path.join(out, "log.txt"), "w") as f:
+                f.write("SCENE_FAIL x frame 1\n" + (f"{mark} x frame 9\n" if mark else ""))
+            if "--state-out" in args:
+                open(args[args.index("--state-out") + 1], "wb").write(b"MSS")
+            return rc, "emu out"
+        return run
+
+    def test_regen(self):
+        outcome = {"ok": (0, "SCENE_OK"), "lost": (0, "SCENE_FAIL"), "silent": (0, None), "black": (3, "SCENE_OK"),
+                   "stress_a": (0, "SCENE_OK"), "stress_b": (0, "SCENE_FAIL")}
+        with tempfile.TemporaryDirectory() as d:
+            tsv = os.path.join(d, "scenes.tsv")
+            with open(tsv, "w") as f:
+                f.write("# scene\tflag\nok\t0x7E0F12=0x03\nlost\t0x7E0F12=3\nsilent\t1=1\nblack\t1=1\n")
+            for s in ("stress_a", "stress_b"):
+                open(os.path.join(d, s + ".srm"), "wb").close()
+            out = os.path.join(d, "states")
+            with patch.object(scenes, "emu_run", self.fake(outcome.get)), patch("builtins.print") as pr:
+                rc = scenes.main(["regen", tsv, "--rom", "g.sfc", "--warp", "w.lua", "--out", out, "--jobs", "2",
+                                  "--sav-cases", os.path.join(d, "stress_*.srm"), "--sav-flag", "0x7E0100=1"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(sorted(f for f in os.listdir(out) if f != "_run" and f != "_sav"), ["ok.mss", "ok.png"])
+            text = "\n".join(" ".join(map(str, c.args)) for c in pr.call_args_list)
+            for name in ("lost", "silent", "black", "stress_b"):
+                self.assertIn(f"MISS {name}" if name != "stress_b" else "stress_b.srm", text)
+            self.assertNotIn("stress_a.srm", text)
+            self.assertIn("2/6 ok", text)
+
+    def test_bad_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            tsv = os.path.join(d, "s.tsv")
+            open(tsv, "w").write("ch1 0x10\n")
+            with self.assertRaisesRegex(SystemExit, "addr=val"):
+                scenes.read_scenes(tsv)
+
+    def test_bare_hex_as_in_re_notes(self):
+        self.assertEqual(scenes.flag("7E1FF0=5A"), (0x7E1FF0, 0x5A))
+        self.assertEqual(scenes.flag("0x7E0F12=0x03"), (0x7E0F12, 3))
+
+
+class FreezeTest(unittest.TestCase):
+    def test_freeze(self):
+        def run(rom, out, *args):
+            name = os.path.basename(out)
+            if name == "black":
+                return 3, ""
+            png(os.path.join(out, "f000008.png"))
+            png(os.path.join(out, "final.png"), dot=None if name == "stuck" else (9, 9, 9))
+            return 0, ""
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("fine", "stuck", "black"):
+                open(os.path.join(d, n + ".mss"), "wb").close()
+            with patch.object(scenes, "emu_run", run), patch("builtins.print") as pr:
+                rc = freeze.main([d, "--rom", "g.sfc", "--route-str", "8 a;30 -", "--out", os.path.join(d, "o")])
+            self.assertEqual(rc, 1)
+            text = "\n".join(" ".join(map(str, c.args)) for c in pr.call_args_list)
+            self.assertIn("1/3 states", text)
+            self.assertIn("stuck: FROZEN", text)
+            self.assertIn("black: BLANK", text)
+
+
+class RecordReplayTest(unittest.TestCase):
+    def test_non_ps1_input_is_refused_up_front(self):
+        import record, replay  # noqa: E401
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit) as e:  # was "pcsx-redux.exe not found" on an SNES ROM
+                record.main(["g.sfc", "--out", f"{d}/rec"])
+            self.assertEqual(e.exception.code, 2)
+            self.assertFalse(os.path.exists(f"{d}/rec"))
+            with self.assertRaises(SystemExit) as e:  # was a FileNotFoundError traceback
+                replay.main([d, "--out", f"{d}/qa"])
+            self.assertEqual(e.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

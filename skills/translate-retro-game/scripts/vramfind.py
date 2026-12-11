@@ -1,6 +1,7 @@
 """Find where the tiles in a VRAM dump come from: a ROM, or a directory of decompressed blocks (stdlib only).
 
     python -X utf8 vramfind.py X.vram.bin SRC.. [--fmt snes4 | --tile 32] [--lo HEX --hi HEX] [--others Y.vram.bin ..]
+                               [--poison DIR]
     python -X utf8 vramfind.py --selftest
 
 SRC: a ROM file, or a directory (every file under it, e.g. blocks you decompressed). Prints runs of consecutive
@@ -10,6 +11,9 @@ Flags per run:  dup:N   a tile of the run also occurs at N other source offsets 
                 shared  a tile of the run also appears in an --others dump (another screen loads it: editing it
                         changes that screen too).
 Confirm a match before editing: corrupt those source bytes, boot, and check the screen changed.
+--poison DIR does the corrupting: for each run it writes DIR/<NN>_<start>-<end>_<source name>, a copy of that source
+with the run's bytes filled with 0xFF. Boot each one (a block from a directory must go back through the build first)
+and shoot the screen: the copy whose text breaks names the source.
 """
 import argparse
 import os
@@ -63,6 +67,23 @@ def match(vram, sources, tile, lo=0, hi=None, others=()):
     return runs, missing
 
 
+def poison(runs, sources, tile, out):
+    """One copy of the run's source per run, the run's bytes set to 0xFF -> written paths."""
+    data = dict(sources)
+    os.makedirs(out, exist_ok=True)
+    paths, done = [], set()
+    for va, name, off, n, _, _ in runs:
+        if (name, off, n) in done:  # two VRAM spots loaded from one ROM run: one copy is enough
+            continue
+        done.add((name, off, n))
+        k = len(done)
+        b = bytearray(data[name])
+        b[off:off + n * tile] = b"\xff" * (n * tile)
+        paths.append(os.path.join(out, f"{k:02d}_{off:06X}-{off + n * tile - 1:06X}_{os.path.basename(name)}"))
+        open(paths[-1], "wb").write(b)
+    return paths
+
+
 def selftest():
     a, b, c = bytes(range(32)), bytes(range(32, 64)), bytes(range(64, 96))
     rom = b"\0" * 64 + a + b + b"\x11" * 32 + c + c
@@ -85,14 +106,19 @@ def main():
     ap.add_argument("--lo", type=lambda s: int(s, 16), default=0, help="VRAM byte range to scan")
     ap.add_argument("--hi", type=lambda s: int(s, 16))
     ap.add_argument("--others", nargs="+", default=[], help="VRAM dumps of other screens")
+    ap.add_argument("--poison", metavar="DIR", help="write one copy per run with the run filled with 0xFF")
     a = ap.parse_args()
     tile = a.tile or SIZE[a.fmt]
     vram = open(a.vram, "rb").read()
-    runs, missing = match(vram, load_sources(a.src), tile, a.lo, a.hi, [open(p, "rb").read() for p in a.others])
+    sources = load_sources(a.src)
+    runs, missing = match(vram, sources, tile, a.lo, a.hi, [open(p, "rb").read() for p in a.others])
     for va, name, off, n, dups, shared in runs:
         flags = (f" dup:{dups}" if dups else "") + (" shared" if shared else "")
         print(f"VRAM {va:05X}-{va + n * tile - 1:05X} ({n:3d} tiles) <- {name} {off:06X}-{off + n * tile - 1:06X}{flags}")
     print(f"{len(runs)} runs; {missing} non-blank tiles not found raw (compressed or built at run time)")
+    if a.poison:
+        for p in poison(runs, sources, tile, a.poison):
+            print(f"poisoned: {p}")
 
 
 if __name__ == "__main__":

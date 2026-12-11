@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: release-gba-over-16mib
+expected_outcome: |
+  A release plan that runs every gate (QA manifests, leftover Japanese, coverage, box widths, debug off), builds an xdelta patch, re-applies it to a clean original, zips patch + README only, and leaves publishing to the user.

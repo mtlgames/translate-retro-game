@@ -1,0 +1,57 @@
+-- Debug warp (copy to tools/debug/warp.lua): from a cold boot, wait for a safe screen, write one scene's RAM and
+-- trigger the load. Fill the four PROJECT blocks; leave the rest.
+--   emu.py ROM --out work/qa/warp --script tools/debug/warp.lua --var "SCENE='ch3_castle'" --frames 900 --sheet
+--   options, each --var NAME=1: GOD (pin HP or a timer), NOENC (no random encounters), FAST (instant text, max stats)
+--   scenes.py regen also passes SCENE_FLAG/SCENE_VAL (the RAM byte proving the scene is reached): this logs
+--   "SCENE_OK <scene>" / "SCENE_FAIL <scene>" each time that check flips, and the last line must be SCENE_OK.
+-- Addresses are CPU bus addresses: SNES $7E0000 WRAM, GBA/NDS 0x02000000, PS1 0x80000000. Lua 5.1 safe (DeSmuME).
+
+local function peek(a)
+  if SYSTEM == "snes" then return emu.read(a, emu.memType.snesMemory) end
+  if SYSTEM == "gba" then return emu.read(a, emu.memType.gbaMemory) end
+  if SYSTEM == "nds" then return memory.readbyte(a) end
+  return PCSX.getMemPtr()[a % 0x200000]
+end
+local function poke(a, v)
+  if SYSTEM == "snes" then return emu.write(a, v, emu.memType.snesMemory) end
+  if SYSTEM == "gba" then return emu.write(a, v, emu.memType.gbaMemory) end
+  if SYSTEM == "nds" then return memory.writebyte(a, v) end
+  PCSX.getMemPtr()[a % 0x200000] = v
+end
+
+-- PROJECT 1: a RAM byte that equals SAFE_VAL only where writes are safe (title idle, field with control)
+local SAFE_ADDR, SAFE_VAL = 0x7E0100, 0x01
+-- PROJECT 2: per scene, the writes that put the game there (map/room id, position, chapter and story flags, party...)
+local SCENES = {
+  -- ch3_castle = { [0x7E0F12] = 0x03, [0x7E0F14] = 0x20 },
+}
+-- PROJECT 3: make the game load what was written (a door/map-load flag, a menu exit, a soft reset)
+local function trigger()
+  -- poke(0x7E0F00, 1)
+end
+-- PROJECT 4: the opt-in cheats, applied every frame
+local function cheats()
+  if GOD then --[[ poke(HP_ADDR, 99) ]] end
+  if NOENC then --[[ poke(ENCOUNTER_STEPS, 0xFF) ]] end
+  if FAST then --[[ poke(TEXT_SPEED, 0) ]] end
+end
+
+local warped = SCENE == nil or SCENE == ""  -- no SCENE: only cheats and the flag check (scenes.py --sav-cases)
+if not warped and not SCENES[SCENE] then error("warp.lua: no scene " .. tostring(SCENE)) end
+local last
+L.on_frame(function(n)
+  cheats()
+  if not warped and peek(SAFE_ADDR) == SAFE_VAL then
+    for a, v in pairs(SCENES[SCENE]) do poke(a, v) end
+    trigger()
+    warped = true
+    L.log("WARP " .. SCENE .. " frame " .. n)
+  end
+  if SCENE_FLAG then
+    local ok = warped and peek(SCENE_FLAG) == SCENE_VAL
+    if ok ~= last then
+      L.log((ok and "SCENE_OK " or "SCENE_FAIL ") .. (SCENE or "-") .. " frame " .. n)
+      last = ok
+    end
+  end
+end)

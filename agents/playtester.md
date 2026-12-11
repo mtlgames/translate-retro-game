@@ -5,4 +5,4 @@ tools: Read, Write, Bash
 ---
 
 You playtest a translated build. Read `docs/playtester-brief.md` and follow it for the ROM, session dir and goal in
-your dispatch. Play only: write only `SESSION/report.md`; return the whole report as your final message.
+your dispatch.

@@ -2,10 +2,15 @@
 
     python jp_left.py BUILT [--orig ORIG] (--sjis | --tbl jp.tbl [--rows] [--le16]) [--min 4] [--range 80000-BFFFF ...]
                       [--limit 200] [--gba-ptrs | --slots FILE] [--known FILE]
+    python jp_left.py --log OUT/log.txt (--sjis | --tbl jp.tbl [--le16]) [--min 1]
+
+--log LOG    runtime scan: the "TEXT <addr> f<frame> <hex bytes>" lines lua/probes/drawlog.lua writes (a log.txt or a
+             directory of runs). Prints each distinct drawn string holding Japanese with the frame it first showed.
 
 --sjis       Shift-JIS games (most GBA/NDS/PS1): runs of kana/kanji double-byte codes.
 --tbl FILE   custom encodings (most SNES): Thingy table "XX=char" / "XXYY=char"; entries whose char is kana/kanji
-             count as Japanese. Longest match wins, so multi-byte entries work.
+             count as Japanese. Longest match wins, so multi-byte entries work. Control codes as in tbl.py
+             ("F9={pause:1}") skip their argument bytes, so an argument is never read as kana.
 --rows       (with --tbl) row-format table: "0A0=りるれろ..." maps consecutive codes 0A0, 0A1, ... to its chars.
 --le16       (with --tbl) codes are 16-bit little-endian in the data ("0A0=り" matches bytes A0 00). Both word
              phases are scanned: scripts with odd-sized opcode arguments put text at odd offsets.
@@ -31,12 +36,13 @@
              into private 2-byte codes (build-time VWF cells) is not misread as kanji out of step.
 Exit 1 when anything is found, 0 when clean, so it can gate a release.
 """
-import argparse, bisect, re, struct, sys
+import argparse, bisect, os, re, struct, sys
 
 JP = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
 KANA = re.compile(r"[぀-ヿｦ-ﾟ]")
 HALF = re.compile(r"[ｦ-ﾟ]")
 KANJI = re.compile(r"[㐀-鿿]")
+CTRL_ARGS = re.compile(r"\{\w+:(\d+)\}$")  # tbl.py control code with argument bytes
 
 
 def text_like(s):
@@ -146,7 +152,8 @@ def tbl_char(entries, longest, even=False, phase=0):
             k = bytes(b[i:i + n])
             ch = entries.get(k) if len(k) == n else None  # near the end a slice is shorter than n
             if ch:
-                return n if JP.search(ch) else -n  # -n: a non-JP code, skip all its bytes
+                ctrl = CTRL_ARGS.match(ch)  # "{pause:1}": skip the argument bytes too
+                return n if JP.search(ch) else -n - int(ctrl[1] if ctrl else 0)  # -n: a non-JP code, skip it
         return 0
     return f
 
@@ -192,14 +199,31 @@ def scan_dbcs(b, char_at, reach, lo, hi, min_chars):
     return sorted(runs)
 
 
+LOG = re.compile(r"^TEXT ([0-9A-Fa-f]+) f(\d+) ([0-9A-Fa-f]*)[ \t]*$", re.M)
+
+
+def log_hits(path, char_at, min_chars):
+    """drawlog.lua lines in a log.txt (or every log.txt under a directory) -> (frame, address, bytes) for each
+    distinct drawn string holding a Japanese run, in frame order."""
+    paths = [os.path.join(r, "log.txt") for r, _, fs in os.walk(path) if "log.txt" in fs] or [path]
+    hits = {}
+    for p in paths:
+        for addr, frame, hx in LOG.findall(open(p, encoding="utf-8", errors="replace").read()):
+            s = bytes.fromhex(hx)
+            if (addr, s) not in hits and scan(s, char_at, 0, len(s), min_chars):
+                hits[(addr, s)] = (int(frame), int(addr, 16), s)
+    return sorted(hits.values())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("built")
+    ap.add_argument("built", nargs="?")
+    ap.add_argument("--log", help="drawlog.lua log.txt (or a directory of runs) instead of BUILT")
     ap.add_argument("--orig")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--sjis", action="store_true")
     g.add_argument("--tbl")
-    ap.add_argument("--min", type=int, default=4, help="minimum run length in characters")
+    ap.add_argument("--min", type=int, help="minimum run length in characters (default 4, 1 with --log)")
     ap.add_argument("--range", action="append", default=[])
     ap.add_argument("--limit", type=int, default=200, help="maximum rows to print; 0 = unlimited")
     ap.add_argument("--kanji-runs", action="store_true", help="also report kana-free runs (names, kanji lists)")
@@ -211,11 +235,10 @@ def main(argv=None):
     ap.add_argument("--rows", action="store_true")
     ap.add_argument("--le16", action="store_true")
     a = ap.parse_args(argv)
-    b = open(a.built, "rb").read()
-    orig = open(a.orig, "rb").read() if a.orig else None
-    ptrs = load_slots(a.slots, b) if a.slots else gba_ptrs(b) if a.gba_ptrs else None
-    reach = slot_reach(ptrs, b) if a.slots else None
-    known = sorted(t[0] for t in hex_lines(a.known) if t) if a.known else []
+    if not a.built and not a.log:
+        ap.error("give BUILT or --log LOG")
+    if a.min is None:
+        a.min = 1 if a.log else 4
     if a.sjis:
         char_at = sjis_char_hw if a.halfwidth else sjis_char
         decode = lambda s: s.decode("shift_jis", "replace")  # noqa: E731
@@ -227,10 +250,22 @@ def main(argv=None):
             out, i = [], 0
             while i < len(s):
                 n = abs(char_at(s, i)) or 1
-                out.append(entries.get(bytes(s[i:i + n]), "."))
+                key = next((bytes(s[i:i + k]) for k in range(n, 0, -1) if bytes(s[i:i + k]) in entries), None)
+                out.append(entries[key] if key else ".")  # a control code's key is shorter than code + arguments
                 i += n
             return "".join(out)
-    ranges = [tuple(int(x, 16) for x in r.split("-")) for r in a.range] or [(0, len(b) - 1)]
+    if a.log:
+        found = log_hits(a.log, char_at, a.min)
+        for frame, addr, s in found[:a.limit or None]:
+            print(f"f{frame} 0x{addr:06X}  {decode(s)}")
+        print(f"{len(found)} drawn strings with Japanese")
+        return 1 if found else 0
+    b = open(a.built, "rb").read()
+    orig = open(a.orig, "rb").read() if a.orig else None
+    ptrs = load_slots(a.slots, b) if a.slots else gba_ptrs(b) if a.gba_ptrs else None
+    reach = slot_reach(ptrs, b) if a.slots else None
+    known = sorted(t[0] for t in hex_lines(a.known) if t) if a.known else []
+    ranges =[tuple(int(x, 16) for x in r.split("-")) for r in a.range] or [(0, len(b) - 1)]
     found, skipped = [], 0
     for lo, hi in ranges:
         hi = min(hi + 1, len(b))

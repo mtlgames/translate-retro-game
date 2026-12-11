@@ -2,9 +2,10 @@
 
     python qa_gate.py init  work/qa/manifest.tsv work/qa/tour [more dirs..] [--glob "*sheet*.png"] [--build build/game.sfc]
     python qa_gate.py todo  work/qa/manifest.tsv work/qa/verdicts [--size 30] [--out-dir work/qa/chunks]
-    python qa_gate.py check work/qa/manifest.tsv work/qa/verdicts
+    python qa_gate.py check work/qa/manifest.tsv work/qa/verdicts [--polish docs/polish.md]
     python qa_gate.py scope work/qa/manifest.tsv
     python qa_gate.py waive work/qa/manifest.tsv "why this build needs no new tour"
+    python qa_gate.py verdict REPORT.md work/qa/story/verdicts/<chapter>.tsv [--polish docs/polish.md]
 
 init   adds every matching PNG under the dirs to the manifest, one "id<TAB>path<TAB>sha1<TAB>changed" line (id = path
        relative to the first dir, without extension), and re-hashes the sheets already in it. Re-run it after every
@@ -15,6 +16,8 @@ init   adds every matching PNG under the dirs to the manifest, one "id<TAB>path<
        export) --cover DIR --strings STRINGS.tsv [--mask M] (the tour's textcover logs, one run dir per scene)
        [--ignore GLOB..] snapshot, per build, every git-tracked file's hash, each string's English and the strings
        each scene showed (MANIFEST.snap/<build>.json; the options are kept in MANIFEST.scope for later inits).
+       --new-round first moves the verdicts dir beside the manifest to archive/verdicts-<time>/, so every sheet
+       needs a fresh verdict.
 scope  prints the scenes to re-tour for the current build, with the reason: with a snapshot of the build a sheet
        ran on, a change only to text files makes stale only the scenes that showed a changed string; any other
        tracked file changed (code, font, tables, graphics) makes every sheet stale. Without one, every sheet.
@@ -27,12 +30,16 @@ check  exit 1 unless every manifest id has a current verdict "ok" or "fixed", an
        looked at.
        A verdict file is TSV "id<TAB>ok|issue|fixed<TAB>note"; every *.tsv under the verdicts dir is read, oldest file
        first, so a later line for the same id (a re-check after a fix) overrides an earlier "issue".
+       --polish also fails while the polish file has an unticked "- [ ]" line.
+verdict turns a reviewer's report into a verdict file: its "id<TAB>ok|issue<TAB>note" lines if it has any (visual
+       QA), else one line for OUT's name from "### Assessment" (ok/Approved, issue/Needs fixes; any Critical or
+       Important finding makes it issue). With --polish, appends each Minor finding as "- [ ] <finding>".
 waive  accepts the current build without a new tour, for a hotfix whose scenes were re-checked some other way. The
        reason is recorded in MANIFEST.waive and holds for this exact build only.
 Each visual-QA subagent writes its own verdicts/<chunk>.tsv with its file-write tool, so parallel reviewers never
 share a file. references/emulator-qa.md §Visual QA has the dispatch; assets/visual-qa-brief.md is the brief.
 """
-import argparse, fnmatch, glob, hashlib, json, os, subprocess, sys, time, uuid
+import argparse, fnmatch, glob, hashlib, json, os, re, shutil, subprocess, sys, time, uuid
 
 GOOD = {"ok", "fixed"}
 
@@ -210,7 +217,12 @@ def read_verdicts(vdir):
     return out
 
 
-def init(manifest, dirs, pattern, build=None, scope=None):
+def init(manifest, dirs, pattern, build=None, scope=None, new_round=False):
+    vdir = os.path.join(os.path.dirname(os.path.abspath(manifest)), "verdicts")
+    if new_round and os.path.isdir(vdir):
+        dest = os.path.join(os.path.dirname(vdir), "archive", "verdicts-" + time.strftime("%Y%m%d-%H%M%S"))
+        shutil.move(vdir, dest)
+        print(f"new round: old verdicts moved to {dest}")
     known = read_manifest(manifest)
     base, now = dirs[0], time.time()
     new = changed = 0
@@ -235,9 +247,9 @@ def init(manifest, dirs, pattern, build=None, scope=None):
     os.makedirs(os.path.dirname(manifest) or ".", exist_ok=True)
     with open(manifest, "w", encoding="utf-8", newline="\n") as f:
         for i, (p, h, t, b) in known.items():
-            f.write(f"{i}\t{p}\t{h}\t{t!r}" + (f"\t{b}" if b else "") + "\n")
+            f.write(f"{i}\t{p}\t{h}\t{t!r}".replace("\\", "/") + (f"\t{b}" if b else "") + "\n")  # readable on any OS
     if build:
-        rel = os.path.relpath(os.path.abspath(build), os.path.dirname(os.path.abspath(manifest)))
+        rel = os.path.relpath(os.path.abspath(build), os.path.dirname(os.path.abspath(manifest))).replace("\\", "/")
         with open(manifest + ".build", "w", encoding="utf-8", newline="\n") as f:
             f.write(f"{bh}\t{rel}\n")
         conf = scope or scope_conf(manifest)
@@ -287,11 +299,19 @@ def todo(manifest, vdir, size, out_dir=None):
     return 0
 
 
-def check(manifest, vdir):
+def check(manifest, vdir, polish=None):
     m, missing, bad, moved = problems(manifest, vdir)
     if not m:
         print("manifest empty: run init after the QA tour")
         return 1
+    open_ = []
+    if polish and os.path.exists(polish):
+        open_ = [(n, line.strip()) for n, line in enumerate(open(polish, encoding="utf-8-sig"), 1)
+                 if line.lstrip().startswith("- [ ]")]
+    elif polish:
+        print(f"no {polish}: no Minor findings recorded")
+    for n, line in open_[:50]:
+        print(f"UNTICKED    {polish}:{n}  {line}")
     for i in moved[:50]:
         print(f"CHANGED     {i}  {m[i][0]}  (sheet differs from init: re-run init, then review it)")
     for i in missing[:50]:
@@ -302,11 +322,47 @@ def check(manifest, vdir):
     for i, why in list(stale.items())[:50]:
         print(f"STALE       {i}  {why}")
     print(f"{len(m)} sheets: {len(missing)} without a current verdict, {len(bad)} not ok, {len(moved)} changed since init, "
-          f"{len(stale)} stale")
+          f"{len(stale)} stale" + (f", {len(open_)} polish lines unticked" if polish else ""))
     if stale:
         print(f"re-tour the scenes `qa_gate.py scope {manifest}` lists, then init --build; "
               f'for a hotfix re-checked some other way: qa_gate.py waive {manifest} "<reason>"')
-    return 1 if missing or bad or moved or stale else 0
+    return 1 if missing or bad or moved or stale or open_ else 0
+
+
+def verdict(report, out, polish=None):
+    """Reviewer report -> verdict file (and its Minor findings -> the polish file); see the module doc."""
+    text = open(report, encoding="utf-8-sig").read()
+    rows = [line.strip() for line in text.splitlines() if re.match(r"\S+\t(ok|issue|fixed)\t", line.strip() + "\t")]
+    sections, cur = {}, None
+    for line in text.splitlines():
+        if h := re.match(r"#{2,4}\s*(\w+)", line):
+            cur = sections.setdefault(h[1].lower(), [])
+        elif cur is not None and line.strip():
+            item = re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", line).strip()
+            if not re.fullmatch(r"(?i)\(?(none|n/a|-)\.?\)?", item):
+                cur.append(item)
+    if not rows:
+        said = re.sub(r"[`*]", "", (sections.get("assessment") or [""])[0])
+        m = re.match(r"(?i)\s*(ok|approved|issue|needs fixes)\b\W*(.*)", said)
+        if not m:
+            print(f"{report}: no ### Assessment starting with ok/issue (or Approved/Needs fixes); nothing written")
+            return 1
+        v = "ok" if m[1].lower() in ("ok", "approved") else "issue"
+        if sections.get("critical") or sections.get("important"):
+            v = "issue"
+        rows = [f"{os.path.splitext(os.path.basename(out))[0]}\t{v}\t{m[2].strip()}"]
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(rows) + "\n")
+    minors = sections.get("minor", [])
+    if polish:
+        old = open(polish, encoding="utf-8").read() if os.path.exists(polish) else ""
+        add = [m for m in dict.fromkeys(minors) if f"] {m}\n" not in old]
+        with open(polish, "a", encoding="utf-8", newline="\n") as f:
+            f.write(("\n" if old and not old.endswith("\n") else "") + "".join(f"- [ ] {m}\n" for m in add))
+    print(f"{out}: {len(rows)} verdicts ({', '.join(r.split(chr(9))[1] for r in rows[:5])}), {len(minors)} Minor"
+          + (f" -> {polish}" if polish else ""))
+    return 0
 
 
 def scope(manifest):
@@ -425,9 +481,12 @@ def _selftest_scope():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["init", "todo", "check", "scope", "waive"])
-    ap.add_argument("manifest")
-    ap.add_argument("paths", nargs="*", help="init: tour dirs; todo/check: the verdicts dir; waive: the reason")
+    ap.add_argument("cmd", choices=["init", "todo", "check", "scope", "waive", "verdict"])
+    ap.add_argument("manifest", help="verdict: the reviewer's report")
+    ap.add_argument("paths", nargs="*",
+                    help="init: tour dirs; todo/check: the verdicts dir; waive: the reason; verdict: the verdict file")
+    ap.add_argument("--polish", help="check: fail on unticked lines; verdict: append Minor findings (docs/polish.md)")
+    ap.add_argument("--new-round", action="store_true", help="init: archive the verdicts dir beside the manifest")
     ap.add_argument("--glob", default="*sheet*.png")
     ap.add_argument("--size", type=int, default=30)
     ap.add_argument("--out-dir", help="todo: write unique chunk_<round>_NNN.txt files containing id<TAB>path")
@@ -446,14 +505,16 @@ def main(argv=None):
         root = git_root(a.manifest) or os.getcwd()  # stored relative to the repo, read back from there
         for k in ("export", "cover", "strings"):
             conf[k] = conf[k] and os.path.relpath(os.path.abspath(conf[k]), root).replace("\\", "/")
-        return init(a.manifest, a.paths, a.glob, a.build, conf if any(conf.values()) else None)
+        return init(a.manifest, a.paths, a.glob, a.build, conf if any(conf.values()) else None, a.new_round)
     if a.cmd == "scope":
         return scope(a.manifest)
     if a.cmd == "waive":
         return waive(a.manifest, " ".join(a.paths))
     if a.cmd == "todo":
         return todo(a.manifest, a.paths[0], a.size, a.out_dir)
-    return check(a.manifest, a.paths[0])
+    if a.cmd == "verdict":
+        return verdict(a.manifest, a.paths[0], a.polish)
+    return check(a.manifest, a.paths[0], a.polish)
 
 
 if __name__ == "__main__":

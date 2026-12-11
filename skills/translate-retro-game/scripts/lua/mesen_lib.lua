@@ -12,7 +12,17 @@ function L.log(s) logf:write(tostring(s) .. "\n"); logf:flush() end
 local function outpath(p) return (p:match("^%a:") or p:match("^/")) and p or OUT .. p end
 function L.write_file(path, data) local f = assert(io.open(outpath(path), "wb")); f:write(data); f:close() end
 function L.read_file(path) local f = assert(io.open(path, "rb")); local d = f:read("a"); f:close(); return d end
-function L.shot(name) L.write_file(OUT .. name, emu.takeScreenshot()) end
+-- The frame the PPU just finished, as raw ARGB (.mraw; emu.py writes the PNG). takeScreenshot reads the video
+-- decoder's async copy, a frame early or late at random, so two identical runs gave different shots.
+function L.shot(name)
+  local b, sz = emu.getScreenBuffer(), emu.getScreenSize()
+  local parts = { string.pack("<I2I2", sz.width, sz.height) }
+  for i = 1, #b, 1024 do
+    local j = math.min(i + 1023, #b)
+    parts[#parts + 1] = string.pack("<" .. string.rep("I4", j - i + 1), table.unpack(b, i, j))
+  end
+  L.write_file(OUT .. name:gsub("%.png$", ".mraw"), table.concat(parts))
+end
 function L.finish(code) logf:flush(); emu.stop(code or 0) end  -- callbacks still fire until the stop lands
 function L.fail(msg)
   local f = io.open(ERRFILE, "a"); f:write(tostring(msg) .. "\n"); f:close()

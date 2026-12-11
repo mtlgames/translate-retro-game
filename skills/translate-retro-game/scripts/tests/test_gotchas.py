@@ -92,12 +92,16 @@ class Gotchas(unittest.TestCase):
             config.write_text('{"Preferences":{"SaveDataFolder":"shared"}}')
             private, saves = emu.mesen_run(str(exe), str(out))
             Path(saves, "game.sav").write_bytes(b"old run")
-            private2, saves2 = emu.mesen_run(str(exe), str(out))
+            # the first runtime's cleanup failed (a parallel run had Mesen open: Windows locks every link to it)
+            with patch.object(emu.os, "remove", side_effect=PermissionError("in use")):
+                private2, saves2 = emu.mesen_run(str(exe), str(out))
             self.assertNotEqual(saves, saves2)
             self.assertEqual(list(Path(saves2).iterdir()), [])
             self.assertEqual(json.loads(config.read_text())["Preferences"]["SaveDataFolder"], "shared")
             cfg = json.loads(Path(private2).with_name("settings.json").read_text())
             self.assertEqual(cfg["Preferences"]["SaveDataFolder"], saves2)
+            self.assertEqual(cfg["Snes"]["RamPowerOnState"], "AllZeros")  # random WRAM made one route diverge per run
+            self.assertTrue(cfg["Snes"]["DisableFrameSkipping"] and cfg["Gba"]["DisableFrameSkipping"])  # skipped frames made shots repeat a stale frame
             self.assertEqual(Path(private).read_bytes(), b"fixture")
             # Each kept runtime holds a hard link to Mesen.exe; NTFS stops at 1024, then every run is a full copy
             emu.remove_runtime(os.path.dirname(private2))
@@ -141,6 +145,40 @@ class Gotchas(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"usage:", result.stderr)
         self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_iso_put_takes_paths_git_bash_leaves_alone(self):
+        import iso9660
+        def rec(name, lba, size, flags=0):
+            r = bytearray(33 + len(name) + (33 + len(name)) % 2)
+            r[0], r[2:10], r[10:18], r[25], r[32] = len(r), iso9660.both(lba), iso9660.both(size), flags, len(name)
+            r[33:33 + len(name)] = name
+            return bytes(r)
+        img = bytearray(20 * 2048)
+        img[16 * 2048:16 * 2048 + 6] = b"\1CD001"
+        img[16 * 2048 + 156:16 * 2048 + 190] = rec(b"\0", 18, 2048, 2)
+        d = rec(b"\0", 18, 2048, 2) + rec(b"\1", 18, 2048, 2) + rec(b"A.BIN;1", 19, 5)
+        img[18 * 2048:18 * 2048 + len(d)] = d
+        img[19 * 2048:19 * 2048 + 5] = b"hello"
+        with tempfile.TemporaryDirectory() as t:
+            iso, new, out = Path(t, "in.iso"), Path(t, "new.bin"), Path(t, "out.iso")
+            iso.write_bytes(img)
+            new.write_bytes(b"HI")
+            cli = [sys.executable, str(SCRIPTS / "iso9660.py"), "put", str(iso), str(out)]
+            # "/A.BIN" from Git Bash arrives as "C:/Program Files/Git/A.BIN": the usage writes paths without the /
+            subprocess.run(cli + [f"A.BIN={new}"], check=True, capture_output=True)
+            with open(out, "rb") as f:
+                self.assertEqual(iso9660.listing(f), [("/A.BIN", 19, 2, 18 * 2048 + 68)])
+            out.unlink()
+            r = subprocess.run(cli + [f"C:/Program Files/Git/A.BIN={new}"], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("not in the image", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertFalse(out.exists())  # no unpatched copy left to pass an identity cmp
+            raw = Path(t, "ps1.bin")  # raw 2352-byte sectors: the PVD is not at 16 * 2048
+            raw.write_bytes(bytes(2352 * 2) + img)
+            r = subprocess.run([sys.executable, str(SCRIPTS / "iso9660.py"), "list", str(raw)], capture_output=True, text=True)
+            self.assertIn("dumpsxiso", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
 
     def test_boxes_flags_unmeasured_self_wrapping_and_overlong(self):
         with tempfile.TemporaryDirectory() as d:
@@ -215,6 +253,11 @@ L.on_exec(100, function() hits=hits+1 end)
 L.on_exec(100, function() hits=hits+10 end)
 callback()
 assert(registered == 1 and hits == 11)
+local order = ""
+emu.redraw = function() order = order .. "r" end
+gui.gdscreenshot = function() order = order .. "s"; return "" end
+L.shot("x.png")
+assert(order == "rs", "redraw before every shot, or early shots are stale grey frames: " .. order)
 '''),
             ("pcsx_lib.lua", '''
 Support = {File={open=function() return file end}}

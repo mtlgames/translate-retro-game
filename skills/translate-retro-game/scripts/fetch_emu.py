@@ -1,6 +1,10 @@
-"""Download an emulator release that matches this machine's OS and CPU into the repo's own tools/<name>/.
+"""Download an emulator or tool release that matches this machine's OS and CPU into the repo's own tools/<name>/.
 
     python fetch_emu.py mesen|desmume|pcsx|ppsspp|ppsspp-headless|gba-bios|psx-bios [--dest tools] [--force] [--dry-run] [--os windows|linux|macos] [--arch x64|arm64]
+    python fetch_emu.py asar|armips|flips|xdelta3|mkpsxiso [...]
+
+After unpacking it writes tools/<name>/SOURCE.txt (name, release version, download URL) for the instructions file.
+asar, armips and xdelta3 publish Windows builds only; flips and mkpsxiso also Linux x64.
 
 gba-bios / psx-bios fetch a console BIOS (github.com/Abdess/retrobios) to tools/mesen/Firmware/gba_bios.bin
 and tools/bios/scph5500.bin (Japanese PS1), checked against the known SHA-1 of the dump.
@@ -34,6 +38,17 @@ TARGETS = {
     # what psp.py drives (no window, states by path, stepping by emulated time); one install per machine, see psp.SHARED
     "ppsspp-headless": ("mtlgames/ppsspp", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$"},
                         "github.com/mtlgames/ppsspp/releases (the QA fork is Windows x64 only; elsewhere build `agent-qa`, see QA-FORK.md)"),
+    # assemblers and patchers (setup.md); Windows on ARM runs the x86/x64 builds
+    "asar": ("RPGHacker/asar", {("windows", "x64"): r"^asar\d+\.zip$", ("windows", "arm64"): r"^asar\d+\.zip$"},
+             "github.com/RPGHacker/asar/releases (Windows build only; elsewhere build from source)"),
+    "armips": ("Kingcom/armips", {("windows", "x64"): r"-windows-x86\.7z$", ("windows", "arm64"): r"-windows-x86\.7z$"},
+               "github.com/Kingcom/armips/releases (Windows build only; elsewhere build from source)"),
+    "flips": ("Alcaro/Flips", {("windows", "x64"): r"flips-windows\.zip$", ("windows", "arm64"): r"flips-windows\.zip$",
+                               ("linux", "x64"): r"flips-linux\.zip$"}, "github.com/Alcaro/Flips/releases"),
+    "xdelta3": ("jmacd/xdelta-gpl", {("windows", "x64"): r"-x86_64\.exe\.zip$", ("windows", "arm64"): r"-x86_64\.exe\.zip$"},
+                "github.com/jmacd/xdelta-gpl/releases (Windows build only; Linux/macOS: the package manager's xdelta3)"),
+    "mkpsxiso": ("Lameguy64/mkpsxiso", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$",
+                                        ("linux", "x64"): r"-Linux\.zip$"}, "github.com/Lameguy64/mkpsxiso/releases"),
 }
 
 
@@ -94,7 +109,7 @@ def pick(name, os_, arch):
         base = f"{DISTRIB}/storage/manifests/pcsx-redux/{table[key]}"
         bid = get(base + "/manifest.json", True)["builds"][0]["id"]
         path = get(f"{base}/manifest-{bid}.json", True)["path"]
-        return os.path.basename(path), DISTRIB + path
+        return os.path.basename(path), DISTRIB + path, f"build {bid}"
     pattern = table[key]
     if isinstance(pattern, tuple):  # (other repo, regex): this OS/CPU comes from elsewhere
         repo, pattern = pattern
@@ -102,7 +117,7 @@ def pick(name, os_, arch):
     hits = [a for a in rel["assets"] if re.search(pattern, a["name"])]
     if not hits:
         sys.exit(f"{name} {rel['tag_name']} has no asset matching {pattern} for {os_}/{arch}: see {page}")
-    return hits[0]["name"], hits[0]["browser_download_url"]
+    return hits[0]["name"], hits[0]["browser_download_url"], rel["tag_name"]
 
 
 def unpack(archive, name, dest):
@@ -123,7 +138,7 @@ def unpack(archive, name, dest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("emulator", choices=[*TARGETS, *BIOS])
+    ap.add_argument("emulator", choices=[*TARGETS, *BIOS], help="emulator, BIOS or tool")
     ap.add_argument("--dest", default="tools", help="parent folder; the emulator goes in <dest>/<name>/")
     ap.add_argument("--force", action="store_true", help="unpack over a non-empty folder")
     ap.add_argument("--dry-run", action="store_true", help="print the chosen asset and stop")
@@ -134,8 +149,8 @@ def main():
         return fetch_bios(a.emulator, a.dest, a.force)
     h_os, h_arch = host()
     os_, arch = a.os_ or h_os, a.arch or h_arch
-    name, url = pick(a.emulator, os_, arch)
-    print(f"{a.emulator}: {os_}/{arch} -> {name}\n  {url}")
+    name, url, version = pick(a.emulator, os_, arch)
+    print(f"{a.emulator} {version}: {os_}/{arch} -> {name}\n  {url}")
     if a.dry_run:
         return
     dest = os.path.join(a.dest, a.emulator)
@@ -150,7 +165,9 @@ def main():
         with open(archive, "wb") as f:
             f.write(get(url))
         unpack(archive, name, dest)
-    print(f"unpacked to {os.path.abspath(dest)}")
+    with open(os.path.join(dest, "SOURCE.txt"), "w", encoding="utf-8") as f:
+        f.write(f"{a.emulator} {version}\n{url}\n")
+    print(f"unpacked to {os.path.abspath(dest)} (version and URL in SOURCE.txt)")
 
 
 if __name__ == "__main__":

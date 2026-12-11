@@ -1,12 +1,22 @@
 """Translation batches (docs/translator-brief.md): split untranslated text, check translator output, merge it back.
 
     python -X utf8 tools/batches.py split [--size 3500]   work/tl/bNNN.tsv and build/terms_bNNN.txt for untranslated JP
-    python -X utf8 tools/batches.py check [bNNN ...]      a batch's .out.tsv; with no batch, all shipped English (for check.py)
+    python -X utf8 tools/batches.py check [bNNN ...]      a batch's output; with no batch, all shipped English
     python -X utf8 tools/batches.py merge bNNN ... [--overwrite]   check, then write the English into script/
+    python -X utf8 tools/batches.py lint                  whole script: check, and every JP line has English or a
+                                                          script/keep_jp.txt line "id reason" (the one-command check)
+    python -X utf8 tools/batches.py pairs bNNN ... --out FILE [--lang2 FIELD]   reviewer pairs file, +-2 context lines;
+                                                          --lang2 also lists each entry's FIELD (the existing translation)
+    python -X utf8 tools/batches.py chapters [--synopsis docs/synopsis.md] [--out work/qa/story/chapters]
+                                                          one story-pass file per chapter, in story order
+    python -X utf8 tools/batches.py fit "text" [--box GROUP]   width per line against that box's limit
+    python -X utf8 tools/batches.py terms                 names and term families in 2+ batches missing from glossary.md
 
 Copied from the skill's assets/batches.py. Fit the ADAPTER section to this game's text format; the rest is shared.
-Batch TSV: id, speaker, form, limit, JP. Output: work/tl/bNNN.out.tsv, id<TAB>English, every id once, same order.
+Batch TSV: id, speaker, form, limit, JP. Output: work/tl/bNNN.out.tsv, id<TAB>English, every id once, same order
+(or bNNN.out.json, one {"id": "English"} object in the same order).
 """
+import csv
 import json
 import re
 import sys
@@ -18,19 +28,62 @@ TL = ROOT / "work/tl"
 SCRIPT = ROOT / "script"
 GLOSSARY = ROOT / "glossary.md"
 MAX_ENTRIES = 150
+STUB = 6  # a multi-line entry's last line shorter than this is an orphaned word
+JAPANESE = re.compile(r"[぀-ヿ一-鿿]")
+BLANK = " 　"
 
 # ---- ADAPTER: this game's text format ----
 TOKEN = re.compile(r"\[[^\]\n]*\]")  # control codes and placeholders; must survive translation
 FREE = {"[n]"}  # layout codes the English may place freely
 VARIABLE = r"\[var[^\]]*\]"  # a number the game draws: "1st" comes out as "1th"
 HONORIFICS = {}  # per the glossary ruling, e.g. {"先生": "-sensei", "さん": "-san"}; empty if honorifics are dropped
+NEWLINE = "\\n"  # how the script writes a line break inside en, e.g. "[nl]"
+WIDTH_UNIT = "chars"  # "bytes" when a limit is a byte budget (one-byte English in an SJIS/UTF-8 slot)
+# script/*.csv and *.tsv: this game's header name for each field; a file without the id and jp columns
+# (a name map, a lookup table) is not script and is skipped.
+COLUMNS = {"id": "id", "jp": "jp", "en": "en", "max": "max", "speaker": "speaker", "box": "box", "dup": "dup"}
+
+_KEY = {}  # id(entry) -> id, or file:id when the id repeats across script files (set by docs, read by entry_key)
 
 
 def docs():
-    """(path, doc, entries) per script file; entries hold id, jp, en, and optionally speaker, box, max, dup."""
-    for path in sorted(SCRIPT.rglob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        yield path, doc, doc["entries"] if isinstance(doc, dict) else doc
+    """(path, doc, entries) per script file (JSON list / {"entries": [...]}, or CSV/TSV with COLUMNS);
+    entries hold id, jp, en, and optionally speaker, box, max, dup."""
+    loaded = []
+    for path in sorted(p for ext in ("json", "csv", "tsv") for p in SCRIPT.rglob(f"*.{ext}")):
+        if path.suffix == ".json":
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            entries = doc["entries"] if isinstance(doc, dict) else doc
+        else:
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                reader = csv.DictReader(f, delimiter="\t" if path.suffix == ".tsv" else ",")
+                doc = {"fields": reader.fieldnames or [], "rows": list(reader)}
+            if COLUMNS["id"] not in doc["fields"] or COLUMNS["jp"] not in doc["fields"]:
+                continue
+            entries = []
+            for row in doc["rows"]:
+                e = {k: row[c] for k, c in COLUMNS.items() if c in row and row[c] is not None}
+                e.setdefault("en", "")
+                if "max" in e:
+                    e["max"] = int(e["max"]) if e["max"].strip().isdigit() else 0
+                e["_row"] = row  # merge writes the English back here
+                entries.append(e)
+        loaded.append((path, doc, entries))
+    files = Counter(i for _, i in {(p.stem, e["id"]) for p, _, es in loaded for e in es})  # files each id is in
+    for path, doc, entries in loaded:
+        for e in entries:
+            _KEY[id(e)] = f"{path.stem}:{e['id']}" if files[e["id"]] > 1 else e["id"]
+    yield from loaded
+
+
+def write_doc(path, doc):
+    if path.suffix == ".json":
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        return
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, doc["fields"], delimiter="\t" if path.suffix == ".tsv" else ",", lineterminator="\n")
+        w.writeheader()
+        w.writerows(doc["rows"])
 
 
 def needs_english(entry):
@@ -44,25 +97,59 @@ def group_of(entry):
 
 
 def entry_key(entry):
-    """Use id@addr when ids repeat across source records; adapt addr to the extractor's field."""
-    return f"{entry['id']}@{entry['addr']}" if "addr" in entry else entry["id"]
+    """id; id@addr when the extractor records one; file:id when the id repeats across script files."""
+    if "addr" in entry:
+        return f"{entry['id']}@{entry['addr']}"
+    return _KEY.get(id(entry), entry["id"])
 
 
 def limit_label(entry):
     return f"{entry['max']}" if entry.get("max") else ""
 
 
+def lines(en):
+    """The English as the box shows it, one string per line."""
+    return TOKEN.sub("", en.replace(NEWLINE, "\n")).split("\n")
+
+
+def width(line, entry):
+    """One line's width: replace with pixel widths from the measured font for VWF text (per entry["box"])."""
+    return len(line.encode()) if WIDTH_UNIT == "bytes" else len(line)
+
+
 def width_problems(entry, en):
-    """Over the box's real limit: replace with pixel widths from the measured font for VWF text."""
-    plain = TOKEN.sub("", en).replace("\\n", "\n")
-    if entry.get("max") and max(len(line) for line in plain.split("\n")) > entry["max"]:
+    """Over the box's real limit; add lines per page here when boxes have a page limit."""
+    if entry.get("max") and max(width(line, entry) for line in lines(en)) > entry["max"]:
         return [f"over the {entry['max']} limit"]
     return []
 
 
+def story(synopsis):
+    """[(chapter, [entries in story order])]: each `## heading` of the synopsis with a `scripts: GLOB ..` line (globs
+    under script/, in story order). Replace when chapters split inside one script file or follow a route table."""
+    out = []
+    for line in synopsis.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            out.append((line[3:].strip(), []))
+        elif out and line.lower().startswith("scripts:"):
+            for g in line.split(":", 1)[1].split():
+                for path in sorted(SCRIPT.glob(g)):
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                    out[-1][1].extend(doc["entries"] if isinstance(doc, dict) else doc)
+    return out
+
+
+TABLES = []  # the project's .tbl files (HEX=glyph lines), relative to the repo: their glyphs count as encodable
+_glyphs = None
+
+
 def encodable(char):
-    """Read the project's table instead when it has glyphs beyond ASCII (a heart, say)."""
-    return " " <= char <= "~"
+    """ASCII, or a glyph in TABLES (a heart, "‼"); replace for an encoding a .tbl doesn't describe."""
+    global _glyphs
+    if _glyphs is None:
+        _glyphs = {line.split("=", 1)[1] for t in TABLES for line in (ROOT / t).read_text(encoding="utf-8").splitlines()
+                   if "=" in line and not line.startswith("#")}
+    return " " <= char <= "~" or char in _glyphs
 # ---- end of ADAPTER ----
 
 
@@ -103,21 +190,26 @@ def problems(entry, en, terms):
     """Every rule, on one line of English."""
     jp = entry["jp"]
     if not en.strip():
-        return ["empty English"]
+        return ["empty English"] if TOKEN.sub("", jp).strip(BLANK) else []  # blank padding stays blank
     out = []
     plain = TOKEN.sub("", en)
-    if bad := sorted({c for c in plain if not encodable(c) and c != "\n"}):
+    if JAPANESE.search(plain):
+        out.append("Japanese left in the English")
+    if bad := sorted({c for c in plain if not encodable(c) and c != "\n" and not JAPANESE.match(c)}):
         out.append(f"unencodable characters {bad}")
+    for side, cut in (("leading", str.lstrip), ("trailing", str.rstrip)):
+        if (cut(jp, BLANK) != jp) != (cut(en, BLANK) != en):
+            out.append(f"{side} blank differs from the JP")
     if re.search(r"\\u[0-9a-fA-F]{4}", en) or "\t" in en:
         out.append("escape sequence or tab in the English")
-    want = Counter(t for t in TOKEN.findall(jp) if t not in FREE)
-    have = Counter(t for t in TOKEN.findall(en) if t not in FREE)
+    want = Counter(t.lower() for t in TOKEN.findall(jp) if t not in FREE | {NEWLINE})  # [color 0f] == [color 0F]
+    have = Counter(t.lower() for t in TOKEN.findall(en) if t not in FREE | {NEWLINE})
     if want != have:
         out.append(f"control codes differ: JP {dict(want)} EN {dict(have)}")
     if re.search(VARIABLE + r"(st|nd|rd|th)\b", en):
         out.append('ordinal suffix after a variable (write "No. [var]")')
     jp_plain = TOKEN.sub("", jp)
-    en_terms = " ".join(TOKEN.sub(lambda m: " " if m[0] in FREE else m[0], en).replace("\\n", " ").split()).lower()
+    en_terms = " ".join(TOKEN.sub(lambda m: " " if m[0] in FREE else m[0], en).replace(NEWLINE, " ").split()).lower()
     for jps, ens, avoid in terms:
         if any(has_term(jp_plain, j) for j in jps) and not any(" ".join(e.split()).lower() in en_terms for e in ens):
             out.append(f"glossary: {jps[0]} -> {ens[0]}")
@@ -125,7 +217,24 @@ def problems(entry, en, terms):
     for jp_form, en_form in HONORIFICS.items():
         if jp_form in jp_plain and en_form.lower() not in en.lower():
             out.append(f"honorific {jp_form} needs {en_form}")
-    return out + width_problems(entry, en)
+    return out + width_problems(entry, en) + stub(en, jp)
+
+
+def stub(en, jp=""):
+    """An orphaned last word of a wrapped paragraph ("vũ / trụ."). Not one: a line holding a variable (it draws a
+    name or number), punctuation only ("...."), a line after a finished sentence, a short cry ("Huh?", "GO!!"), or a
+    fixed layout whose JP last line is as short ("Attack / up")."""
+    shown = [line.strip() for line in lines(re.sub(VARIABLE, "\0", en)) if line.strip()]
+    if len(shown) < 2 or len(shown[-1]) >= STUB:
+        return []
+    jp_shown = [line.strip(BLANK) for line in lines(jp) if line.strip(BLANK)]
+    if len(jp_shown) > 1 and len(jp_shown[-1]) < STUB:
+        return []
+    last, prev = shown[-1], shown[-2]
+    if "\0" in last or not re.search(r"\w", last) or prev[-1] in ".!?…‼:" or \
+            (last[0].isupper() and last[-1] in "!?‼"):
+        return []
+    return [f"stub last line {last!r}"]
 
 
 def index():
@@ -134,7 +243,7 @@ def index():
         for e in entries:
             key = entry_key(e)
             if key in result:
-                raise ValueError(f"duplicate batch key {key!r}: supply a unique addr or adapt entry_key")
+                raise ValueError(f"duplicate batch key {key!r}: repeated within one file: supply a unique addr or adapt entry_key")
             result[key] = e
     return result
 
@@ -185,9 +294,22 @@ def split(size):
     print(f"{len(batches)} new batches in {TL}, {len(taken)} ids already batched")
 
 
+def read_out(batch):
+    """[(id, English)] from bNNN.out.tsv, else bNNN.out.json ({"id": "English"}); [] when neither exists."""
+    tsv, js = TL / f"{batch}.out.tsv", TL / f"{batch}.out.json"
+    if tsv.exists():
+        return [(r[0], "\t".join(r[1:])) for r in read_tsv(tsv)]
+    if not js.exists():
+        return []
+    rows = list(json.loads(js.read_text(encoding="utf-8")).items())
+    if bad := [k for k, v in rows if not isinstance(v, str)]:
+        sys.exit(f"{js}: values must be strings: {bad[:8]}")
+    return rows
+
+
 def check_batch(batch, entries, terms):
     want = [r[0] for r in read_tsv(TL / f"{batch}.tsv")]
-    rows = [(r[0], "\t".join(r[1:])) for r in read_tsv(TL / f"{batch}.out.tsv")]
+    rows = read_out(batch)
     bad = []
     if [r[0] for r in rows] != want:
         got = [r[0] for r in rows]
@@ -212,33 +334,156 @@ def merge(new, overwrite):
         touched = False
         for e in entries:
             if entry_key(e) in new and e.get("en") != new[entry_key(e)]:
-                e["en"], e["status"] = new[entry_key(e)], "done"
+                if "_row" in e:
+                    e["_row"][COLUMNS["en"]] = new[entry_key(e)]
+                else:
+                    e["en"], e["status"] = new[entry_key(e)], "done"
                 touched = True
                 changed += 1
         if touched:
-            path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+            write_doc(path, doc)
     print(f"merged: {changed} entries changed")
 
 
+def check_all(entries, terms, strict):
+    """All shipped English; strict (lint) also fails JP with no English unless script/keep_jp.txt lists it."""
+    bad = [f"{i}: {p}: {e['en']!r}" for i, e in entries.items() if e.get("en") for p in problems(e, e["en"], terms)]
+    if strict:
+        path = SCRIPT / "keep_jp.txt"
+        rows = [line.split(None, 1) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+        keep = {r[0] for r in rows if r and not r[0].startswith("#")}
+        bad += [f"keep_jp.txt: {r[0]}: no reason" for r in rows if len(r) == 1 and not r[0].startswith("#")]
+        bad += [f"{i}: no English (if meant, add `{i} <reason>` to script/keep_jp.txt)" for i, e in entries.items()
+                if needs_english(e) and i not in keep and e["id"] not in keep]
+    print(f"{len(entries)} entries, {len(bad)} problems")
+    print("\n".join(bad[:200]))
+    return 1 if bad else 0
+
+
+def pairs(names, out, lang2=None):
+    """Reviewer pairs file: `>> id | JP` / EN for each batch entry, neighbours within 2 lines as context."""
+    want, new = set(), {}
+    for b in names:
+        want |= {r[0] for r in read_tsv(TL / f"{b}.tsv")}
+        new.update(read_out(b))
+    text = []
+    for path, _, entries in docs():
+        keys = [entry_key(e) for e in entries]
+        show = sorted({j for n, k in enumerate(keys) if k in want for j in range(max(0, n - 2), min(len(keys), n + 3))})
+        if show:
+            text.append(f"## {path.relative_to(SCRIPT).as_posix()}")
+        for j, n in enumerate(show):
+            if j and n != show[j - 1] + 1:
+                text.append("   ...")
+            e, k = entries[n], keys[n]
+            text.append(f"{'>>' if k in want else '  '} {k} | {e['jp']}")
+            text.append(f"   {new.get(k, e.get('en', ''))}")
+            if lang2:
+                text.append(f"   [{lang2}] {e.get(lang2, '')}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
+    print(f"{len(want)} entries to {out}")
+    return 0
+
+
+def chapters(synopsis, out):
+    """One file per chapter for the story pass, `>> id | speaker | JP` / EN in story order (story() maps them)."""
+    out.mkdir(parents=True, exist_ok=True)
+    placed, written = set(), set()
+    for n, (name, entries) in enumerate(story(synopsis), 1):
+        slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "chapter"
+        path = out / f"{n:02d}_{slug}.txt"
+        rows = [f">> {entry_key(e)} | {e.get('speaker', '')} | {e['jp']}\n   {e.get('en', '')}\n" for e in entries if e.get("jp")]
+        path.write_text("".join(rows), encoding="utf-8", newline="\n")
+        placed |= {entry_key(e) for e in entries}
+        written.add(path.name)
+    lost = [k for k, e in index().items() if e.get("jp") and k not in placed]
+    stray = sorted(p.name for p in out.glob("*.txt") if p.name not in written)
+    print(f"{len(written)} chapters in {out}")
+    if stray:
+        print(f"warning: old chapter files not written this run: {stray[:8]}")
+    if lost:
+        print(f"{len(lost)} entries in no chapter (add `scripts:` globs to {synopsis}): {lost[:8]}")
+    return 1 if lost or not written else 0
+
+
+def fit(text, box=None):
+    """Dry run for translators: width per line against the limit of an entry in that box."""
+    entry = next((e for e in index().values() if e.get("box") == box), None) if box else {}
+    if entry is None:
+        sys.exit(f"no entry has box {box!r}")
+    for line in lines(text):
+        print(f"{width(line, entry):5}  {line}")
+    bad = width_problems(entry, text) + stub(text)
+    print(f"limit {entry.get('max') or 'none'}: " + ("; ".join(bad) or "OK"))
+    return 1 if bad else 0
+
+
+def terms():
+    """Katakana runs, 『』/「」 names and 弱/中/強, 小/中/大 families in 2+ batches that glossary.md lacks."""
+    known = {j for jps, _, _ in glossary() for j in jps}
+    seen, tiers = {}, {}
+    for p in existing():
+        jp = "\n".join(r[-1] for r in read_tsv(p))
+        found = {t.strip("・") for t in re.findall(r"[ァ-ヺ][ァ-ヺー・]{2,}", jp)}
+        found |= {a or b for a, b in re.findall(r"『([^』\n]{1,12})』|「([^」。、！？…\n]{1,12})」", jp)}
+        for t in found - known:
+            seen.setdefault(t, set()).add(p.stem)
+        for stem, tier in re.findall(r"([ァ-ヺー]{2,}|[一-鿿]{2,})([弱中強小大])", jp):
+            tiers.setdefault(stem, {}).setdefault(tier, set()).add(p.stem)
+    for stem, by in tiers.items():
+        for family in ("弱中強", "小中大"):
+            got = [t for t in family if t in by]
+            if len(got) > 1 and not any(stem in j for j in known):
+                seen[f"{stem}{'/'.join(got)}"] = set().union(*(by[t] for t in got))
+    rows = sorted(((len(b), t, sorted(b)) for t, b in seen.items() if len(b) > 1), key=lambda r: (-r[0], r[1]))
+    for n, t, b in rows:
+        print(f"{t}\t{n} batches\t{' '.join(b[:6])}")
+    print(f"{len(rows)} terms in 2+ batches missing from {GLOSSARY.name}")
+    return 0
+
+
+def opt(args, flag, default=None):
+    """The value after flag; both leave args."""
+    if flag not in args:
+        return default
+    i = args.index(flag)
+    value = args[i + 1]
+    del args[i:i + 2]
+    return value
+
+
 def main(argv):
+    if "-h" in argv or "--help" in argv:  # also `batches.py split --help`: never run a subcommand by accident
+        print(__doc__)
+        return 0
     if not argv:
         sys.exit(__doc__)
-    cmd, args = argv[0], argv[1:]
+    cmd, args = argv[0], list(argv[1:])
     if cmd == "split":
         return split(int(args[args.index("--size") + 1]) if "--size" in args else 3500)
+    if cmd == "terms":
+        return terms()
+    if cmd == "fit":
+        box = opt(args, "--box")
+        return fit(" ".join(args), box)
+    if cmd == "chapters":
+        return chapters(ROOT / opt(args, "--synopsis", "docs/synopsis.md"), ROOT / opt(args, "--out", "work/qa/story/chapters"))
+    if cmd == "pairs":
+        out, lang2 = opt(args, "--out"), opt(args, "--lang2")
+        if not out or not args:
+            sys.exit(__doc__)
+        return pairs(args, ROOT / out, lang2)
     overwrite = "--overwrite" in args
     names = [a for a in args if a != "--overwrite"]
-    entries, terms = index(), glossary()
-    if cmd == "check" and not names:
-        bad = [f"{i}: {p}: {e['en']!r}" for i, e in entries.items() if e.get("en") for p in problems(e, e["en"], terms)]
-        print(f"{len(entries)} entries, {len(bad)} problems")
-        print("\n".join(bad[:200]))
-        return 1 if bad else 0
+    entries, terms_ = index(), glossary()
+    if cmd == "lint" or cmd == "check" and not names:
+        return check_all(entries, terms_, cmd == "lint")
     if cmd not in ("check", "merge") or not names:
         sys.exit(__doc__)
     failed = 0
     for batch in names:
-        bad, rows = check_batch(batch, entries, terms)
+        bad, rows = check_batch(batch, entries, terms_)
         failed += bool(bad)
         print(f"{batch}: " + ("OK" if not bad else f"{len(bad)} problems"))
         for line in bad:

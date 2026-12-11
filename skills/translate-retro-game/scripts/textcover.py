@@ -51,7 +51,7 @@ def report(logdir, strings, waive=None, mask=0xFFFFFFFF):
 def runs_for(logdir, strings, ids, mask=0xFFFFFFFF):
     """Run directories whose log.txt showed any of the given string ids."""
     want = {int(r[1], 16) & mask for r in read_rows(strings) if r[0] in ids}
-    return sorted(os.path.dirname(log) for log in glob.glob(os.path.join(logdir, "**", "log.txt"), recursive=True)
+    return sorted(os.path.dirname(log).replace("\\", "/") for log in glob.glob(os.path.join(logdir, "**", "log.txt"), recursive=True)
                   if want & {int(a, 16) & mask for a in TEXT.findall(open(log, encoding="utf-8", errors="replace").read())})
 
 
@@ -73,7 +73,7 @@ def _selftest():
         with open(wv, "w") as f:
             f.write("c\tdebug-only string\n")
         assert report(cover, tsv, wv, 0x7FFFFF) == 0
-        assert runs_for(cover, tsv, {"b"}, 0x7FFFFF) == [logs] and runs_for(cover, tsv, {"c"}, 0x7FFFFF) == []
+        assert runs_for(cover, tsv, {"b"}, 0x7FFFFF) == [logs.replace("\\", "/")] and runs_for(cover, tsv, {"c"}, 0x7FFFFF) == []
     print("selftest ok")
 
 

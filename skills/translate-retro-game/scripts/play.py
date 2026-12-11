@@ -8,7 +8,8 @@
     python play.py SESSION --route [N]                            the presses of steps 0..N as one emu.py --route-str
 
 A press is BUTTONS[*FRAMES]: "a", "a+up", "-" for none, held FRAMES frames. Buttons: SNES/GBA a b (x y) l r start
-select up down left right; NDS adds lid, t<x>,<y>; PS1 cross circle square triangle l1 r1 l2 r2 ...;
+select up down left right; NDS adds lid, t<x>,<y> (bottom-screen coords) or T<x>,<y> (pixels of the step's
+512x768 shot, read straight off the PNG; converted to t<x/2>,<(y-384)/2>); PS1 cross circle square triangle l1 r1 l2 r2 ...;
 (default 6), then --gap idle frames before the next press; --wait idle frames after the last one.
 Prints the new step's screenshot (screens up to 480 px wide upscaled x2): read it, decide, call again.
 PS1: --bios (else emu.py's env PSX_BIOS / tools/bios lookup) is kept in SESSION/bios.txt for every later call;
@@ -38,10 +39,27 @@ import emu, sheet  # noqa: E402
 STATE_EXT = {"snes": "mss", "gba": "mss", "nds": "dst", "psx": "sstate", "psp": "ppst"}
 
 
+def touch(btn):
+    """T<x>,<y> in this session's NDS shot pixels (512x768: top over bottom, x2) -> t<x>,<y> on the bottom screen."""
+    m = re.fullmatch(r"T(\d+),(\d+)", btn)
+    if not m:
+        return btn
+    x, y = int(m.group(1)) // 2, (int(m.group(2)) - 384) // 2
+    if not (0 <= x < 256 and 0 <= y < 192):
+        sys.exit(f"{btn}: not on the bottom screen of the shot (x 0-511, y 384-767)")
+    return f"t{x},{y}"
+
+
+def state_ext(rom):
+    ext = os.path.splitext(rom)[1].lower()
+    return STATE_EXT["psp" if ext == ".cso" or (ext == ".iso" and emu.is_psp(rom)) else emu.SYSTEMS[ext]]
+
+
 def route(presses, gap, wait):
     steps = []
     for p in presses:
         btn, _, n = p.partition("*")
+        btn = "+".join(touch(b) for b in btn.split("+"))
         steps += [f"{int(n or 6)} {btn}", f"{gap} -"]
     steps[-1] = f"{wait} -"  # the last gap becomes the final wait
     return ";".join(s for s in steps if not s.startswith("0 "))
@@ -115,8 +133,7 @@ def main():
         if extra:  # one arg per line: every later step runs with the same scripts
             open(os.path.join(sess, "script.txt"), "w").write("\n".join(extra))
     rom = open(os.path.join(sess, "rom.txt")).read().strip()
-    ext = os.path.splitext(rom)[1].lower()
-    ext = STATE_EXT["psp" if ext == ".cso" or (ext == ".iso" and emu.is_psp(rom)) else emu.SYSTEMS[ext]]
+    ext = state_ext(rom)
     n = last_step(sess)
 
     if a.export:
@@ -136,6 +153,9 @@ def main():
             for f in glob.glob(os.path.join(sess, f"{k:04d}.*")):
                 os.remove(f)
         n = last_step(sess)
+        log = os.path.join(sess, "log.tsv")  # undone steps leave --route and the exported log too
+        rows = open(log, encoding="utf-8").read().splitlines()
+        open(log, "w", encoding="utf-8").write("".join(r + "\n" for r in rows if int(r.split("\t")[0]) <= n))
         print(os.path.normpath(os.path.join(sess, f"{n:04d}.png")))
         return
 
@@ -146,11 +166,7 @@ def main():
         r = route(a.presses, a.gap, 60 if a.wait is None else a.wait)
     else:
         r = f"{a.wait or 60} -"
-    # DeSmuME QA fork can show grey for ~125 frames after a state load: keep it out of the sheets
-    warm = 150 if ext == "dst" and (new > 0 or a.state) else 0
-    if warm:
-        r = f"{warm} -;{r}"
-    out = os.path.join(sess, "_run")
+    out =os.path.join(sess, "_run")
     shutil.rmtree(out, ignore_errors=True)
     cmd = [sys.executable, "-X", "utf8", os.path.join(HERE, "emu.py"), rom, "--out", out, "--route-str", r,
            "--state-out", os.path.join(sess, f"{new:04d}.{ext}")]
@@ -186,8 +202,7 @@ def main():
     with open(os.path.join(sess, "log.tsv"), "a", encoding="utf-8") as f:
         f.write(f"{new:04d}\t{' '.join(a.presses) or 'wait'}\t{r}\n")
     if a.every:
-        shots = [f for f in sorted(glob.glob(os.path.join(out, "f[0-9]*.png")))  # final.png is the step shot already
-                 if sheet.frame_no(f) > warm]
+        shots = sorted(glob.glob(os.path.join(out, "f[0-9]*.png")))  # final.png is the step shot already
         for i in range(0, len(shots), 12):  # 3x4 tiles at x2 stays readable; more per sheet gets downscaled
             part = shots[i:i + 12]
             path = os.path.join(sess, f"{new:04d}.sheet{i // 12 + 1}.png")

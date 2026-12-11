@@ -1,8 +1,8 @@
 """Stack GIMs (or their gfx/ replacements) into one PNG for reading/checking.
 usage: showgim.py OUT.png ID [ID ...] [--zoom 2] [--cols 1] [--new]
-ID = <cpk>/<arc>/<NNN>_<hexoff> (as in work/gim); a glob is allowed (e.g. 'sys/menu_saveload/*'); --new shows gfx/<ID>.png when it exists
-(original left, replacement right)."""
-import sys, os, glob
+ID = a .gim's path under work/gim without the extension (gim.py scan writes <NNN>_<HEXoff>); a glob is allowed (e.g. '003_*'); --new shows gfx/<ID>.png when it exists
+(original left, replacement right). Fill work/gim first with gim.py scan."""
+import argparse, sys, os, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import gim
 from PIL import Image, ImageDraw
 
@@ -11,14 +11,17 @@ def load(id_):
     return Image.frombytes('RGBA', (w, h), b''.join(rows))
 
 def main():
-    a = sys.argv[1:]; out = a.pop(0)
-    zoom, cols = 2, 1
-    if '--zoom' in a: i = a.index('--zoom'); zoom = int(a[i + 1]); del a[i:i + 2]
-    if '--cols' in a: i = a.index('--cols'); cols = int(a[i + 1]); del a[i:i + 2]
-    new = '--new' in a
-    if new: a.remove('--new')
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('out'); ap.add_argument('ids', nargs='+', metavar='ID')
+    ap.add_argument('--zoom', type=int, default=2); ap.add_argument('--cols', type=int, default=1)
+    ap.add_argument('--new', action='store_true')
+    a = ap.parse_args(); out, zoom, cols, new = a.out, a.zoom, a.cols, a.new
+    if not glob.glob('work/gim/**/*.gim', recursive=True):
+        sys.exit(f'work/gim/ is missing or has no .gim files (cwd {os.getcwd()}): '
+                 'run gim.py scan <unpacked files> --out work/gim from the repo root first')
     ids = []
-    for x in a: ids += sorted(os.path.relpath(p, 'work/gim').replace('\\', '/')[:-4] for p in glob.glob(f'work/gim/{x}.gim'))
+    for x in a.ids: ids += sorted(os.path.relpath(p, 'work/gim').replace('\\', '/')[:-4] for p in glob.glob(f'work/gim/{x}.gim'))
+    if not ids: sys.exit(f'no work/gim/<ID>.gim matches {" ".join(a.ids)}')
     cells = []
     for i in ids:
         parts = [load(i)]
@@ -35,4 +38,5 @@ def main():
         x, y = (k % cols) * cw, (k // cols) * rh; dr.text((x + 2, y), i, fill=(255, 255, 0)); sheet.paste(c.convert('RGB'), (x + 4, y + 14))
     sheet.save(out); print(len(cells), 'images ->', out)
 
-main()
+if __name__ == '__main__':
+    main()

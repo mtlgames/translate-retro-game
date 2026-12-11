@@ -4,6 +4,7 @@
                                     [--pal X.pal.bin --pal-index N]
     python -X utf8 tiles.py import EDITED.png FILE --out NEW --fmt snes4 --at HEX [--count N] [--zoom 2] [--pal ..]
     python -X utf8 tiles.py map VRAM.bin OUT.png --fmt snes4 --map-at HEX --tiles-at HEX [--w 32 --h 32] [--pal ..]
+    python -X utf8 tiles.py sweep ROM [BLOCKDIR ..] --fmt snes4,gba4 --out work/sweep [--bank HEX] [--cols 16] [--zoom 1]
     python -X utf8 tiles.py --selftest
 
 Formats: snes2 snes4 snes8 (planar), gba4 gba8 (linear, also NDS), 1bpp (8 bytes per tile, MSB = left pixel).
@@ -14,6 +15,11 @@ render writes plain tiles (no labels or grid) so the PNG can be edited and impor
 the palette, and where several indices share a colour it keeps the index the original pixel had.
 map renders a BG tilemap (32x32 screens, entries 16-bit LE; SNES vhopppcc cccccccc, GBA text-BG ppppvhcc cccccccc).
 Byte addresses throughout: a SNES VRAM word address times 2.
+sweep (the static graphics-text survey): cuts the ROM into --bank sized banks (default 8000) and takes every file
+under each BLOCKDIR (decompressed blocks, unpacked image files) as a block, cut the same way; renders each one in every
+--fmt as greyscale sheets OUT/00001.png.. and writes OUT/index.tsv (sheet, source, offset, bytes, fmt, tile bytes,
+cols: the cell at row r, col c starts at offset + (r*cols + c) * tile bytes) and OUT/skipped.tsv (source, offset,
+fmt, reason). Every skip is also printed; nothing is dropped silently.
 """
 import argparse
 import os
@@ -139,6 +145,42 @@ def render_map(vram, fmt, map_at, tiles_at, w, h, pal_path, zoom, out):
     sheetmod.write_png(out, w * 8 * zoom, h * 8 * zoom, to_rows(grid, zoom))
 
 
+def sweep(rom, dirs, fmts, out, bank=0x8000, cols=16, zoom=1):
+    """Render every bank of rom and every file under dirs in every fmt -> (sheets written, skipped rows)."""
+    sources, skipped = [], []
+    for p in [rom] + list(dirs):
+        if os.path.isdir(p):
+            sources += sorted(os.path.join(r, f) for r, _, fs in os.walk(p) for f in fs)
+        elif os.path.isfile(p):
+            sources.append(p)
+        else:
+            skipped.append((p, 0, "-", "not found"))
+    os.makedirs(out, exist_ok=True)
+    index, n = [], 0
+    for src in sources:
+        data = open(src, "rb").read()
+        if not data:
+            skipped.append((src, 0, "-", "empty file"))
+        for off in range(0, len(data), bank):
+            chunk = data[off:off + bank]
+            for fmt in fmts:
+                if len(chunk) < SIZE[fmt]:
+                    skipped.append((src, off, fmt, f"{len(chunk)} bytes, less than one {SIZE[fmt]}-byte tile"))
+                elif len(set(chunk)) == 1:
+                    skipped.append((src, off, fmt, f"flat fill {chunk[0]:02X}"))
+                else:
+                    n += 1
+                    render(chunk, fmt, palette(None, 0, BPP[fmt]), cols, zoom, os.path.join(out, f"{n:05d}.png"))
+                    index.append((f"{n:05d}.png", src, f"{off:X}", len(chunk), fmt, SIZE[fmt], cols))
+    with open(os.path.join(out, "index.tsv"), "w", encoding="utf-8") as f:
+        f.write("sheet\tsource\toffset\tbytes\tfmt\ttile_bytes\tcols\n")
+        f.writelines("\t".join(map(str, r)) + "\n" for r in index)
+    with open(os.path.join(out, "skipped.tsv"), "w", encoding="utf-8") as f:
+        f.write("source\toffset\tfmt\treason\n")
+        f.writelines(f"{s}\t{o:X}\t{fm}\t{why}\n" for s, o, fm, why in skipped)
+    return n, skipped
+
+
 def selftest():
     import random
     import tempfile
@@ -171,6 +213,14 @@ def main():
     hexint = lambda s: int(s, 16)  # noqa: E731
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("sweep")
+    p.add_argument("rom")
+    p.add_argument("dirs", nargs="*", help="directories (or files) of decompressed blocks / image files")
+    p.add_argument("--fmt", required=True, help="comma list, e.g. snes4,gba4 (planar and linear)")
+    p.add_argument("--out", required=True)
+    p.add_argument("--bank", type=hexint, default=0x8000)
+    p.add_argument("--cols", type=int, default=16)
+    p.add_argument("--zoom", type=int, default=1)
     for name in ("render", "import", "map"):
         p = sub.add_parser(name)
         p.add_argument("src")
@@ -193,6 +243,15 @@ def main():
             p.add_argument("--out", required=True, help="patched copy of FILE (never written in place)")
             p.add_argument("--count", type=int, help="tiles to write (default: every tile in the PNG)")
     a = ap.parse_args()
+    if a.cmd == "sweep":
+        fmts = a.fmt.split(",")
+        if set(fmts) - set(SIZE):
+            ap.error(f"--fmt: unknown {sorted(set(fmts) - set(SIZE))}; choose from {', '.join(SIZE)}")
+        n, skipped = sweep(a.rom, a.dirs, fmts, a.out, a.bank, a.cols, a.zoom)
+        for s, o, fm, why in skipped:
+            print(f"skipped {s} {o:X} {fm}: {why}")
+        print(f"{n} sheets -> {a.out}/ (index.tsv; {len(skipped)} skipped, listed in skipped.tsv)")
+        return
     if a.cmd == "map":
         render_map(open(a.src, "rb").read(), a.fmt, a.map_at, a.tiles_at, a.w, a.h, a.pal, a.zoom, a.dst)
         print(a.dst)

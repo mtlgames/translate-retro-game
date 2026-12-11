@@ -98,6 +98,9 @@ class Table:
 
 
 if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        sys.exit(print(__doc__))
     t = Table(["10=あ", "11=い", "8001=漢", "20=A", "F1={wait:1}", "F0={end}"])
     data = b"\x10\x8a\x80\x01\xf1\x05\x20\xf0"
     text, used = t.decode(data)

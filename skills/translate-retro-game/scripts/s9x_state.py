@@ -2,9 +2,9 @@
 
 python s9x_state.py STATE OUT_PREFIX -> OUT_PREFIX.{RAM,VRA,SRA} (raw) + OUT_PREFIX.lua (CPU regs)
 """
+import argparse
 import re
 import struct
-import sys
 import zlib
 
 
@@ -38,7 +38,11 @@ def regs(reg):
 
 
 if __name__ == '__main__':
-    src, out = sys.argv[1:3]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('state', help='RetroArch .state (RZIP) or raw Snes9x snapshot')
+    ap.add_argument('out_prefix', help='writes OUT_PREFIX.RAM/.VRA/.SRA and OUT_PREFIX.lua')
+    a = ap.parse_args()
+    src, out = a.state, a.out_prefix
     b = blocks(load(src))
     for k in ('RAM', 'VRA', 'SRA'):
         open(f'{out}.{k}', 'wb').write(b[k])

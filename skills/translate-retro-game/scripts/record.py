@@ -43,6 +43,8 @@ def main(argv=None):
     ap.add_argument('--bios')
     ap.add_argument('--emu')
     a = ap.parse_args(argv)
+    if emu.SYSTEMS.get(Path(a.rom).suffix.lower()) != 'psx':  # an .sfc used to fail as "pcsx-redux.exe not found"
+        ap.error(f'{a.rom}: PS1 only (.cue/.bin/.iso/.chd); on Mesen/DeSmuME use their movie recorder, or an emu.py route')
     out = Path(a.out).resolve()
     (out / 'states').mkdir(parents=True, exist_ok=True)
     for old in list((out / 'states').glob('*.sstate')) + [out / 'route.txt', out / 'checkpoints.txt']:

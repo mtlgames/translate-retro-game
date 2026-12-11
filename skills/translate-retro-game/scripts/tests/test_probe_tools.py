@@ -1,0 +1,161 @@
+"""vramtext.py, jp_left.py --log (+ drawlog.lua's line format), boxes.py --widest, and --help of the CLI scripts.
+Synthetic data only: no ROM or emulator."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import boxes
+import jp_left
+import textcover
+import vramtext
+
+
+def run(*args):
+    return subprocess.run([sys.executable, "-X", "utf8", *map(str, args)], capture_output=True, text=True,
+                          encoding="utf-8")
+
+
+def snes_dump(prefix):
+    """Mode 1, BG3 (2 bpp): chr at word 0x4000, double-height map at word 0x7800. Box fill tile 0x20 everywhere
+    (the most common tile), border tile 0x30 in columns 0 and 31, HELLO on row 5, A B on row 40 (second screen)."""
+    vram = bytearray(0x10000)
+    chr_at, map_at = 0x8000, 0xF000
+    for t in (0x20, 0x30, 0x101, 0x102):  # every tile but 0 has pixels; 0x101: needs bits 8-9 of the entry
+        vram[chr_at + t * 16:chr_at + t * 16 + 16] = b"\x55" * 16
+
+    def put(x, y, tile, attr=0x2000):  # palette/priority bits must not change the tile index
+        k = (y // 32) * 1024 + y % 32 * 32 + x
+        vram[map_at + 2 * k:map_at + 2 * k + 2] = (attr | tile).to_bytes(2, "little")
+    for y in range(64):
+        for x in range(32):
+            put(x, y, 0x30 if x in (0, 31) else 0x20)
+    for x in range(2, 7):
+        put(x, 5, 0x101 if x % 2 else 0x102, 0x3C00)
+    put(3, 40, 0x101)
+    put(5, 40, 0x102)
+    put(9, 40, 0)  # zero pixels: blank
+    Path(prefix + ".vram.bin").write_bytes(vram)
+    Path(prefix + ".pal.bin").write_bytes(bytes(512))
+    Path(prefix + ".ppu.txt").write_text("ppu.bgMode=1\nppu.layers[2].chrAddress=16384\n"
+                                         "ppu.layers[2].doubleHeight=true\nppu.layers[2].doubleWidth=false\n"
+                                         "ppu.layers[2].tilemapAddress=30720\n")
+
+
+class VramText(unittest.TestCase):
+    def test_line_check_and_sheet(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/case1")
+            snes_dump(f"{d}/case1/ppu_000100")
+            lay = vramtext.Layer(f"{d}/case1/ppu_000100", 3)
+            self.assertEqual(lay.columns(5, 5), [0, 2, 3, 4, 5, 6, 31])  # borders count without a column range
+            Path(d, "text.tsv").write_text("# dump\trows\ttext\tcols\n"
+                                           "case1/ppu_000100\t5\tHELLO\t1-30\n"
+                                           "case1/ppu_000100\t40\tA B\t1-30\n"
+                                           "case1/ppu_000100\t4-5\tHELLO!\t1-30\n"
+                                           "case1/nope\t1\tx\n", encoding="utf-8")
+            bad, used = vramtext.check(d, f"{d}/text.tsv", 3)
+            self.assertEqual(used, ["case1/ppu_000100"])
+            self.assertEqual(len(bad), 2, bad)
+            self.assertIn("5 tile columns, text has 6", bad[0])
+            self.assertIn("no dump 'case1/nope'", bad[1])
+            r = run(SCRIPTS / "vramtext.py", d, "--text", f"{d}/text.tsv", "--sheet")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertTrue(Path(d, "text_sheet.png").exists() and Path(d, "case1/ppu_000100.text.png").exists())
+            Path(d, "ok.tsv").write_text("case1/ppu_000100\t5\tHELLO\t1-30\n", encoding="utf-8")
+            self.assertEqual(run(SCRIPTS / "vramtext.py", d, "--text", f"{d}/ok.tsv").returncode, 0)
+            r = run(SCRIPTS / "vramtext.py", d)  # discovery listing
+            self.assertIn("case1/ppu_000100\trow 40\t4 columns\t0-31", r.stdout)
+
+
+class DrawLog(unittest.TestCase):
+    def test_drawlog_format_parses(self):
+        fmt = re.search(r'format\("(TEXT [^"]+)"', (SCRIPTS / "lua/probes/drawlog.lua").read_text(encoding="utf-8")).group(1)
+        line = fmt % (0x83AA38, 120, "1011") + "\n"  # Lua's %X %d %s mean the same in Python
+        self.assertEqual(jp_left.LOG.findall(line), [("83AA38", "120", "1011")])
+        self.assertEqual(textcover.TEXT.findall(line), ["83AA38"])
+
+    def test_jp_left_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "jp.tbl").write_text("10=あ\n11=い\n20=A\n21=B\n", encoding="utf-8")
+            os.makedirs(f"{d}/run1")
+            Path(d, "run1/log.txt").write_text("TEXT 83AA40 f12 2021\nnoise\nTEXT 83AA38 f30 20211011\n"
+                                               "TEXT 83AA38 f40 20211011\nTEXT 83AA50 f50 \n")
+            r = run(SCRIPTS / "jp_left.py", "--log", d, "--tbl", f"{d}/jp.tbl")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("f30 0x83AA38  ABあい", r.stdout)
+            self.assertIn("1 drawn strings with Japanese", r.stdout)
+            Path(d, "clean.txt").write_text("TEXT 83AA40 f12 2021\n")
+            self.assertEqual(run(SCRIPTS / "jp_left.py", "--log", f"{d}/clean.txt", "--tbl", f"{d}/jp.tbl").returncode, 0)
+            self.assertNotEqual(run(SCRIPTS / "jp_left.py", "--tbl", f"{d}/jp.tbl").returncode, 0)  # no BUILT, no --log
+
+    def test_jp_left_skips_control_arguments(self):
+        # tybo: "{pause:1}" followed by its argument byte read as kana made every English line "Japanese"
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "jp.tbl").write_text("10=あ\n20=A\nF9={pause:1}\nF3={jump:2}\n", encoding="utf-8")
+            Path(d, "log.txt").write_text("TEXT 84C950 f5 20F91020F3101020\n")
+            r = run(SCRIPTS / "jp_left.py", "--log", f"{d}/log.txt", "--tbl", f"{d}/jp.tbl")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            Path(d, "log.txt").write_text("TEXT 84C950 f5 20F9101020\n")
+            r = run(SCRIPTS / "jp_left.py", "--log", f"{d}/log.txt", "--tbl", f"{d}/jp.tbl")
+            self.assertIn("A{pause:1}あA", r.stdout)
+
+    @unittest.skipUnless(os.environ.get("MESEN"), "set MESEN to a Mesen.exe to run drawlog.lua on a tiny ROM")
+    def test_drawlog_follows_jump_codes(self):
+        rom = bytearray(0x8000)  # LoROM, bank 00: $8000 code, $9000/$9100 strings, $A000 the "draw routine"
+        rom[0:14] = bytes.fromhex("7818FBC230A000902200A00080FE")  # sei clc xce rep#$30 ldy#$9000 jsl$00A000 bra*
+        rom[0x1000:0x1005] = bytes.fromhex("41F30091FF")  # "A", then F3 lo hi: continue at $00:9100
+        rom[0x1100:0x1103] = bytes.fromhex("4243FF")
+        rom[0x2000] = 0x6B  # rtl
+        rom[0x7FC0:0x7FD5] = b"DRAWLOG TEST".ljust(21)
+        rom[0x7FFC:0x7FFE] = (0x8000).to_bytes(2, "little")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "t.sfc").write_bytes(rom)
+            r = run(SCRIPTS / "emu.py", f"{d}/t.sfc", "--out", f"{d}/out", "--frames", "30",
+                    "--script", SCRIPTS / "lua/probes/drawlog.lua", "--var", "DRAW_PC=0x00A000",
+                    "--var", "PTR='dbr:y'", "--var", "EOS=0xFF", "--var", "JUMP='F3=00'")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertRegex(Path(d, "out/log.txt").read_text(), r"TEXT 9000 f\d+ 414243\n")
+
+
+class Widest(unittest.TestCase):
+    def test_widest_per_group(self):
+        text = [["a", "menu", "あ", "Ill"], ["b", "menu", "あ", "Wow"], ["c", "menu", "あ", "Potion"],
+                ["d", "name", "あ", "Bob"], ["e", "name", "あ", "Alexandra\\nX"]]
+        box = [["menu", "px", "", "s.png"], ["name", "none", "8", "s.png"]]
+        px = {"I": 2, "l": 2, "W": 8, "o": 5, "w": 7}
+        out = boxes.widest(text, box, 2, px)
+        # menu ranks by pixels (unknown chars count as the widest, 8): Potion 6 chars wider than Wow; Ill last
+        self.assertEqual(out[:2], ["menu\t42 px\tc\tPotion", "menu\t20 px\tb\tWow"])
+        self.assertEqual(out[2:], ["name\t9 cells\te\tAlexandra\\nX", "name\t3 cells\td\tBob"])
+        self.assertEqual(boxes.widest(text, box, 1)[0], "menu\t6 cells\tc\tPotion")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "t.tsv").write_text("".join("\t".join(r) + "\n" for r in text), encoding="utf-8")
+            Path(d, "b.tsv").write_text("".join("\t".join(r) + "\n" for r in box), encoding="utf-8")
+            Path(d, "w.tsv").write_text("".join(f"{c}\t{w}\n" for c, w in px.items()) + "#\t3\n", encoding="utf-8")
+            r = run(SCRIPTS / "boxes.py", f"{d}/t.tsv", f"{d}/b.tsv", "--widest", "1", "--widths", f"{d}/w.tsv")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.splitlines(), ["menu\t42 px\tc\tPotion", "name\t9 cells\te\tAlexandra\\nX"])
+
+
+class Bps(unittest.TestCase):
+    def test_moved_original_data_is_source_copied_not_shipped(self):
+        r = run(SCRIPTS / "bps.py", "--selftest")  # tybo: relocated text banks once put 92 KB of ROM in the patch
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class Help(unittest.TestCase):
+    def test_help_exits_zero_with_usage(self):
+        for name in ("bps", "romdiff", "tbl", "iso9660", "typeset", "vramtext", "jp_left", "boxes"):
+            r = run(SCRIPTS / f"{name}.py", "--help")
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
+            self.assertGreater(len(r.stdout.strip()), 40, name)
+
+
+if __name__ == "__main__":
+    unittest.main()
