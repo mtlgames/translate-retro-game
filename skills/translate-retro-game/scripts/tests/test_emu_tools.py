@@ -1,3 +1,4 @@
+import time
 """emu.py path/timeout/selfcheck helpers, play.py shot-pixel touches, scene_states.py and freeze.py with a faked emu.py."""
 import os
 import subprocess
@@ -209,6 +210,20 @@ class RecordReplayTest(unittest.TestCase):
                 replay.main([d, "--out", f"{d}/qa"])
             self.assertEqual(e.exception.code, 2)
 
+
+
+@unittest.skipUnless(os.name == "nt", "Windows job objects")
+class KilledCaller(unittest.TestCase):
+    def test_emulator_dies_with_a_hard_killed_caller(self):  # gloria: a timed-out run left PPSSPPHeadless running
+        code = ("import sys, subprocess, time; sys.path.insert(0, sys.argv[1]); from emu import kill_with_us\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); kill_with_us(p.pid)\n"
+                "print(p.pid, flush=True); time.sleep(60)")
+        par = subprocess.Popen([sys.executable, "-c", code, str(SCRIPTS)], stdout=subprocess.PIPE, text=True)
+        pid = int(par.stdout.readline())
+        par.kill(), par.wait()
+        time.sleep(1)
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        self.assertNotIn(str(pid), out)
 
 if __name__ == "__main__":
     unittest.main()

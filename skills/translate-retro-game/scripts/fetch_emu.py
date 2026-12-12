@@ -1,8 +1,10 @@
 """Download an emulator or tool release that matches this machine's OS and CPU into the repo's own tools/<name>/.
 
-    python fetch_emu.py mesen|desmume|pcsx|ppsspp|ppsspp-headless|gba-bios|psx-bios [--dest tools] [--force] [--dry-run] [--os windows|linux|macos] [--arch x64|arm64]
+    python fetch_emu.py mesen|desmume|pcsx|ppsspp|ppsspp-headless|gba-bios|psx-bios [--dest tools] [--force] [--dry-run] [--os windows|linux|macos] [--arch x64|arm64] [--version V]
     python fetch_emu.py asar|armips|flips|xdelta3|mkpsxiso [...]
 
+--version pins a build: a GitHub release tag (v0.11.0), or for pcsx the nightly number (32338) that SOURCE.txt and the
+instructions file record; distrib.app keeps about the last 100 nightlies. Without it, the newest build.
 After unpacking it writes tools/<name>/SOURCE.txt (name, release version, download URL) for the instructions file.
 asar, armips and xdelta3 publish Windows builds only; flips and mkpsxiso also Linux x64.
 
@@ -100,20 +102,35 @@ def get(url, as_json=False):
         raise
 
 
-def pick(name, os_, arch):
+def pcsx_build(base, want):
+    """Build id whose version starts with WANT (a nightly number): ids and versions rise together, so bisect."""
+    ids = sorted(b["id"] for b in get(base + "/manifest.json", True)["builds"])
+    num = lambda i: int(get(f"{base}/manifest-{i}.json", True)["manifest"]["version"].split(".")[0])
+    lo, hi, w = 0, len(ids) - 1, int(want.split(".")[0])
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        n = num(ids[mid])
+        if n == w:
+            return ids[mid]
+        lo, hi = (mid + 1, hi) if n < w else (lo, mid - 1)
+    sys.exit(f"pcsx nightly {want} is not on distrib.app any more (it keeps ~100): use a kept zip, or the newest "
+             "build and update the instructions file after --selfcheck and a smoke run")
+
+
+def pick(name, os_, arch, version=None):
     repo, table, page = TARGETS[name]
     key = (os_, arch)
     if key not in table:
         sys.exit(f"no {name} build for {os_}/{arch}: download by hand from {page}")
     if repo is None:  # PCSX-Redux: distrib.app channel -> newest build's zip
         base = f"{DISTRIB}/storage/manifests/pcsx-redux/{table[key]}"
-        bid = get(base + "/manifest.json", True)["builds"][0]["id"]
+        bid = pcsx_build(base, version) if version else get(base + "/manifest.json", True)["builds"][0]["id"]
         path = get(f"{base}/manifest-{bid}.json", True)["path"]
         return os.path.basename(path), DISTRIB + path, f"build {bid}"
     pattern = table[key]
     if isinstance(pattern, tuple):  # (other repo, regex): this OS/CPU comes from elsewhere
         repo, pattern = pattern
-    rel = get(GH % repo, True)
+    rel = get(GH.replace("latest", "tags/" + version) % repo if version else GH % repo, True)
     hits = [a for a in rel["assets"] if re.search(pattern, a["name"])]
     if not hits:
         sys.exit(f"{name} {rel['tag_name']} has no asset matching {pattern} for {os_}/{arch}: see {page}")
@@ -144,12 +161,13 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print the chosen asset and stop")
     ap.add_argument("--os", dest="os_", choices=["windows", "linux", "macos"])
     ap.add_argument("--arch", choices=["x64", "arm64"])
+    ap.add_argument("--version", help="pin a build: release tag, or pcsx nightly number (default: newest)")
     a = ap.parse_args()
     if a.emulator in BIOS:
         return fetch_bios(a.emulator, a.dest, a.force)
     h_os, h_arch = host()
     os_, arch = a.os_ or h_os, a.arch or h_arch
-    name, url, version = pick(a.emulator, os_, arch)
+    name, url, version = pick(a.emulator, os_, arch, a.version)
     print(f"{a.emulator} {version}: {os_}/{arch} -> {name}\n  {url}")
     if a.dry_run:
         return

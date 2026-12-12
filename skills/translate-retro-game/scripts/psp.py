@@ -166,6 +166,8 @@ class Run:
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         atexit.register(self.close)   # a probe script that never calls close() left it running, holding the ISO
+        from emu import kill_with_us  # killed caller (a tool timeout skips atexit): gloria runs left PPSSPPHeadless up
+        kill_with_us(self.p.pid)
         self.ws = None; t0 = time.time()
         try:   # a failed start (missing state, port) must not leave the emulator running and holding the ISO
             while time.time() - t0 < 30 and self.p.poll() is None:
