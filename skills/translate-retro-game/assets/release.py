@@ -3,7 +3,8 @@
     python -X utf8 tools/release.py --version 1.0 [--force] [--skip-tour]
 
 Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/qa/**/manifest.tsv, textcover, boxes,
-docs/polish.md all ticked, README.md filled in, debug off, patch, re-apply to the clean original, zip (patch + README).
+docs/polish.md all ticked, README.md filled in, debug off, patch, re-apply to the clean original, patchaudit (no
+original data in the patch), zip (patch + README).
 Copied from the skill's assets/release.py: fill in the CONFIG section; the rest is shared.
 """
 import argparse, filecmp, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
@@ -20,6 +21,8 @@ ZIP_README = "README.md"      # the README that goes in the zip (filled in, like
                               # {PATCHED} in it become the version and the original's and the build's size, CRC32, SHA-1
 XDELTA = "xdelta3"            # for discs, NDS and images over 16 MiB: path from the repo root, or on PATH;
                               # "xdelta3" also finds fetch_emu.py's tools/xdelta3/xdelta3-<version>.exe
+MAX_CARRY_MB = 16             # what a patch may carry of its own (patchaudit.py); raise it only for content the
+                              # translation made, with the owner's ruling in docs/decisions.md
 # Command lists run from the repo root; "{scripts}" becomes the skill's scripts/ folder. None = not filled in yet
 # (fails); [] = this game has no such step (skipped, and said so).
 STEPS = {
@@ -141,6 +144,13 @@ def reapply(scripts, orig, built, patch):
             return "the patch applied to a clean original does not reproduce the build"
 
 
+def audit(scripts, orig, built, patch):
+    """patchaudit.py: no original data in the patch, verbatim or moved and re-encrypted; no plain PSP EBOOT."""
+    cmd = PY + [f"{scripts}/patchaudit.py", str(ROOT / orig), str(patch), "--built", str(ROOT / built),
+                "--max-carry", str(MAX_CARRY_MB)] + (["--xdelta", xdelta()] if patch.suffix == ".xdelta" else [])
+    return subprocess.run(cmd, cwd=ROOT).returncode and "the patch carries original data (patchaudit.py above)"
+
+
 def make_zip(patches, zpath, version):
     """The README goes in with {VERSION}, {BASE} and {PATCHED} (size, CRC32, SHA-1; one line per disc) filled in:
     hand-typed values went stale (tybo's README gave the 4 MiB patched ROM as 2,097,152 bytes for three releases)."""
@@ -192,7 +202,8 @@ def main(argv=None):
     for n, (orig, built) in enumerate(pairs, 1):  # one patch per disc: release/<GAME>_v1.0_Disc2.xdelta
         patch = out_dir / f"{stem}{f'_Disc{n}' if len(pairs) > 1 else ''}.{patch_kind(orig, built)}"
         for name, step in [("patch", lambda: make_patch(scripts, orig, built, patch)),
-                           ("re-apply", lambda: reapply(scripts, orig, built, patch))]:
+                           ("re-apply", lambda: reapply(scripts, orig, built, patch)),
+                           ("audit", lambda: audit(scripts, orig, built, patch))]:
             print(f"== {name} {built}", flush=True)
             err = step()
             if err:

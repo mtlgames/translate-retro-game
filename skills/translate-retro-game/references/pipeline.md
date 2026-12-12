@@ -203,6 +203,7 @@ When an older fan patch exists and the user wants to build on it:
   - BPS for SNES (`scripts/bps.py make`, which re-applies, verifies, and refuses a patch carrying original ROM data; `bps.py audit ORIG PATCH` checks any BPS);
   - xdelta3 for disc images, NDS and >16 MiB GBA, with `-B <image size>` (by default it only matches within 64 MB, and moved archives made one patch 994 MB instead of 8 MB);
   - IPS only for ≤16 MiB legacy.
+  - `scripts/patchaudit.py ORIG PATCH` (release.py runs it on every patch) fails a patch that carries original data: verbatim, or moved and then re-encrypted or re-encoded, which no byte compare sees (over `MAX_CARRY_MB`, 16 by default), and a plain-ELF PSP EBOOT. It names the files the bytes land in. Shipped examples: gloria v1.0 carried 427 MB (DATA.DNS re-encrypted at new offsets, plus the decrypted EBOOT); guardian v1.2 carries 124 + 169 MB of re-encoded FMV. Raising the limit is the owner's ruling, in `docs/decisions.md`.
 - Fix the SNES checksum in the release step (`bps.py snes-checksum`), not in the build, so the identity build stays byte-identical.
 - **README** (the repo's `README.md`, filled in from the template, and the zip's):
   - a "Translation status" table (template has it): each part of the game (dialogue, menus, graphics, name entry, songs/credits) and whether it is translated or left in Japanese, from `jp_left.py` and `docs/status.md`, not memory;

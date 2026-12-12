@@ -107,6 +107,10 @@ class SetupDoctor(Base):
         (self.repo / "rom/game.sfc").write_bytes(b"patched")
         self.assertEqual(doctor.instructions(self.repo), (False, "build: placeholder left"))
         self.assertEqual(doctor.rom_sha1(self.repo), (False, "rom/game.sfc: sha1 differs"))
+        (self.repo / "AGENTS.md").write_text(AGENTS + "- Warp: `python $SKILL/scripts/emu.py x`\n")  # guardian
+        ok, msg = doctor.instructions(self.repo)
+        self.assertFalse(ok)
+        self.assertIn("$SKILL used but never set", msg)
 
     def test_doctor_flags_stale_copies_of_skill_scripts(self):
         (self.repo / "tools").mkdir(exist_ok=True)

@@ -106,6 +106,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
 | `iso9660.py`, `cpk.py`, `gim.py`, `sfo.py`, `showgim.py`, `typeset.py`, `jpscan.py` | PSP / disc image work (`references/platform-psp.md`) |
+| `patchaudit.py` | Fails a release patch (BPS or xdelta) that carries original data, verbatim or re-encrypted/re-encoded, or a plain PSP EBOOT; names the files. release.py runs it |
 | `bps.py`, `romdiff.py`, `tbl.py`, `ndsrom.py` | Patch + re-apply check, SNES checksum; writes outside allowed ranges; table codec; byte-exact ndspy save (copy into `tools/`) |
 | `assets/batches.py`, `assets/release.py` | Copy into `tools/`: translation batches and text lint; release chain |
 | `hooks/pre-commit`, `hooks/guard_bash.py` | The guardrails from Step 0 |

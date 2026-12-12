@@ -230,9 +230,47 @@ class Bps(unittest.TestCase):
             self.assertEqual(r.returncode, 0, script + r.stderr)
 
 
+class PatchAudit(unittest.TestCase):
+    """hachiemon v1.0 shipped 32 KB of ROM verbatim; gloria v1.0 427 MB re-encrypted at new offsets, no byte compare
+    could see it; guardian v1.2 124 + 169 MB of re-encoded FMV."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        rnd = __import__("random").Random(7)
+        self.orig = bytes(rnd.getrandbits(8) for _ in range(1 << 20))
+
+    def test_bps_carrying_original_bytes_fails(self):
+        import bps, zlib
+        tgt = self.orig[:0x1000] + b"EN" * 0x800 + self.orig[0x2000:]
+        body = b"BPS1" + bps.num(len(self.orig)) + bps.num(len(tgt)) + bps.num(0) + bps.num(((len(tgt) - 1) << 2) | 1) + tgt
+        body += zlib.crc32(self.orig).to_bytes(4, "little") + zlib.crc32(tgt).to_bytes(4, "little")
+        body += zlib.crc32(body).to_bytes(4, "little")
+        (self.tmp / "o.bin").write_bytes(self.orig), (self.tmp / "p.bps").write_bytes(body)
+        r = run(SCRIPTS / "patchaudit.py", self.tmp / "o.bin", self.tmp / "p.bps")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("verbatim", r.stdout)
+        good = bps.make(self.orig, tgt)
+        (self.tmp / "g.bps").write_bytes(good)
+        r = run(SCRIPTS / "patchaudit.py", self.tmp / "o.bin", self.tmp / "g.bps")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    @unittest.skipUnless(__import__("shutil").which("xdelta3"), "xdelta3 not on PATH")
+    def test_xdelta_reencrypted_move_counts_as_carried(self):
+        moved = bytes(b ^ 0x5A for b in self.orig[:0x40000])  # a moved, re-encrypted block: new bytes to xdelta
+        tgt = self.orig[0x40000:] + moved
+        for name, data in (("o.bin", self.orig), ("t.bin", tgt)):
+            (self.tmp / name).write_bytes(data)
+        subprocess.run(["xdelta3", "-f", "-e", "-9", "-B", str(1 << 20), "-s", self.tmp / "o.bin", self.tmp / "t.bin",
+                        self.tmp / "p.xdelta"], check=True)
+        args = (SCRIPTS / "patchaudit.py", self.tmp / "o.bin", self.tmp / "p.xdelta", "--built", self.tmp / "t.bin")
+        r = run(*args, "--max-carry", "0.1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("over --max-carry", r.stdout)
+        self.assertEqual(run(*args, "--max-carry", "1").returncode, 0)
+
+
 class Help(unittest.TestCase):
     def test_help_exits_zero_with_usage(self):
-        for name in ("bps", "romdiff", "tbl", "iso9660", "typeset", "vramtext", "jp_left", "boxes"):
+        for name in ("bps", "romdiff", "tbl", "iso9660", "typeset", "vramtext", "jp_left", "boxes", "patchaudit"):
             r = run(SCRIPTS / f"{name}.py", "--help")
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
             self.assertGreater(len(r.stdout.strip()), 40, name)

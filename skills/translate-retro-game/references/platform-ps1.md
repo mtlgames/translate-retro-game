@@ -19,7 +19,7 @@
   - A raw Shift-JIS scan mostly hits TIM image pixels: skip TIM entries and require some kana in each match.
   - Early Sony first-party games draw with the BIOS kanji font (`Krom2RawAdd`, B0:51). Hooking that call to draw two letters per cell is the cheap way to English.
 - **Windows:** give translators the box's soft limit (e.g. 30 chars × 3 lines); a build that splits overflow into a second window breaks pacing.
-- **FMV subtitles (STR):** burn ASS subtitles with ffmpeg and re-insert with jPSXdec `-replaceframes`. For timing with faster-whisper, turn VAD **off**; with it on, short shouts over music went missing (then drop the hallucinations it adds in silences, e.g. ご視聴ありがとうございました).
+- **FMV subtitles (STR):** burn ASS subtitles with ffmpeg and re-insert with jPSXdec `-replaceframes`. A re-encoded movie is the game's own footage in the patch (guardian v1.2: 124 + 169 MB); `patchaudit.py` fails it over `MAX_CARRY_MB`, so ask the owner first and record the ruling, or draw subtitles at runtime. For timing with faster-whisper, turn VAD **off**; with it on, short shouts over music went missing (then drop the hallucinations it adds in silences, e.g. ご視聴ありがとうございました).
   - Redrawing text inside STR frames with your own MDEC encoder: re-encode only the macroblocks the edit touches, and raise qscale until no AC level clips past ±511 (clipping shows as grey 8×8 blotches).
   - `dumpsxiso` can extract STR as 2336-byte sectors; ffmpeg's psxstr demuxer expects 2352. Check sector size and the replaced frame's sector budget before judging decoder failures.
   - Lay out subtitles in displayed proportions: a 640×240 movie stretched vertically needs a different canvas from a 320×480 still stretched horizontally. Verify against the in-game frame.

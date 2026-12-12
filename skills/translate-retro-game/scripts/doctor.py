@@ -100,6 +100,9 @@ def instructions(repo):
         lines = re.findall(rf"(?im)^\s*[-*]\s*\**{word}\**\s*:(.*)$", text)
         if not any("`" in l and not PLACEHOLDER.search(l) for l in lines):
             bad.append(f"{word}: " + ("placeholder left" if lines else "no '- " + word.capitalize() + ":' line"))
+    # guardian: Smoke/Warp ran "$SKILL/scripts/emu.py" with SKILL never set, so the shell opened /scripts/emu.py
+    if re.search(r"\$\{?SKILL\b", text) and not re.search(r"(?m)^\s*(export\s+)?SKILL=", text):
+        bad.append('$SKILL used but never set: write "$(python tools/skill.py)/scripts/..."')
     return not bad, "; ".join(bad) or "build, check, smoke, release commands named"
 
 
