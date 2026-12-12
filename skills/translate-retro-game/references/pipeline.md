@@ -86,7 +86,7 @@ Unpack → repack with no edits → compare bytes. Make this the first test in t
   - digraph glyphs when the renderer ignores advance widths. Each letter gets half the cell, so no letter may be wider than half the cell minus any shadow or outline the game adds (12 px cell + 1 px shadow: 5 px). A wider letter runs into its neighbour (a 7 px M made "Ma" read "Mb"). Assert the width in the encoder self-test. Names and variables the game inserts at runtime have odd lengths too: an odd-length name leaves a half-cell gap after it ("Doggy  defeated!", "Hiyuu -kun"). Give the encoder a half-width pad glyph, or join the halves where strings are concatenated, and put odd-length default names in the marker build.
   - If you build a glyph cache (English cells loaded on demand into a screen's tile area), it must turn itself off whenever a plain (uncached) charset loads at the same tiles. Otherwise a screen redrawn after a cached sub-screen reads its tile indices as glyph codes and shows garbage.
 - Try paths in order of cost and boot each one. A black-screen-after-logo bug once came from a font patch that was never booted.
-- Users usually prefer engine work to abbreviation, so budget for the bigger change: widen boxes, add lines or pages, move to free space.
+- Users usually prefer engine work to abbreviation, so budget for the bigger change: widen boxes, add lines or pages, move to free space. When bytes run short and the ROM can't expand (or the text must stay in its bank), add dictionary codes to the text engine (`platform-snes.md` §Engine patching).
 
 ### Width gate (before any translator dispatch)
 

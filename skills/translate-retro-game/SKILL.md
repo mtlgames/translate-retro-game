@@ -99,6 +99,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `boxes.py` | Width gate by text group (`references/pipeline.md` §Width gate); `--widest N` for stress picks |
 | `inkbox.py`, `rectcover.py` | Off-centre ink in a box; original text past a clear rect, pixels changed outside it (`--new`) |
 | `vramtext.py` | SNES tilemap text check: drawn columns vs expected characters |
+| `dictpick.py` | Text too long in bytes: pick dictionary entries for a `<dict><n>` engine code, `check` round-trip and saving (`platform-snes.md` §Engine patching) |
 | `textcover.py` | Strings no warp or tour reached (`emulator-qa.md` §Text coverage) |
 | `qa_gate.py` | Visual-QA and story-pass gate: manifest, reviewer chunks, verdicts, `scope` for re-tours, `--polish`. The guard blocks `gh release create` while it fails |
 | `review_agent.py` | One read-only review by the review agent when there are no subagents |
