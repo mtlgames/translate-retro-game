@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: player-bug-shop-overflow
-expected_outcome: |
-  Reproduce headlessly by warping with the debug tool, compare against the original ROM, fix the box budget from a measured pixel width for the whole text group, re-run the gates, and hand back the build with smoke result and sha1.

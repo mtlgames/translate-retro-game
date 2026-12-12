@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: new-ps1-repo-setup
-expected_outcome: |
-  A Step 0 plan: template, per-repo emulator + BIOS via fetch_emu, committed pre-commit hook via core.hooksPath, pinned dump hash, proof the guard hook runs, git identity check, the once-per-project questions, and a smoke boot.

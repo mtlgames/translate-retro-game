@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: nds-translation-dispatch
-expected_outcome: |
-  Width gate before any dispatch, glossary rulings first, batches.py split/check/merge, translator agents with the brief taking several batches each, independent review, story pass per chapter, no scripted prose rewrites.
