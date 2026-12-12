@@ -170,6 +170,7 @@ class Batches(unittest.TestCase):
         self.assertIn("   l3 | 行3", text)
         self.assertIn("   l7 | 行7", text)
         self.assertNotIn("l2 |", text)
+        self.assertTrue(text.endswith("## END - 1 entries\n"))
 
     def test_chapters_follow_synopsis_and_report_gaps(self):
         self.script("01_intro.json", [{"id": "i1", "speaker": "Ann", "jp": "やあ", "en": "Hi"}])
@@ -184,7 +185,7 @@ class Batches(unittest.TestCase):
         self.assertEqual(run(batches.main, ["chapters"])[0], 0)
         out = self.root / "work/qa/story/chapters"
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["01_chapter_1_intro.txt", "02_chapter_2.txt"])
-        self.assertEqual((out / "01_chapter_1_intro.txt").read_text(encoding="utf-8"), ">> i1 | Ann | やあ\n   Hi\n")
+        self.assertEqual((out / "01_chapter_1_intro.txt").read_text(encoding="utf-8"), ">> i1 | Ann | やあ\n   Hi\n## END - 1 entries\n")
 
     def test_fit_uses_the_box_limit(self):
         self.script("s.json", [{"id": "a", "jp": "猫", "en": "", "box": "dlg", "max": 10}])

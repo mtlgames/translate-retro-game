@@ -6,7 +6,7 @@ Read-only: no edits, no git, no subagents. Return the report as your final messa
 
 ## Inputs (paths in your dispatch)
 - Chapter file: every line of the chapter in story order, `>> id | speaker | JP` / `EN`. Read ALL of it before
-  judging, in passes (Read with offset/limit) if over ~4 KB.
+  judging, in passes (Read with offset/limit) if over ~4 KB, until you reach its last line, `## END - N entries`.
 - `docs/synopsis.md` (plot, who is who, late reveals), `docs/style-reference.md` (voice per character),
   `glossary.md` (rulings at the top).
 

@@ -6,13 +6,14 @@ translation quality. Return the report as your final message; the controller sav
 
 ## Inputs (paths in your dispatch)
 - Pairs file: every translated entry as `>> id | JP` / `EN` with +-2 context lines. Read ALL of it, in passes
-  (Read with offset/limit) if over ~4 KB.
+  (Read with offset/limit) if over ~4 KB, until you reach its last line, `## END - N entries`; state N in your report.
 - `glossary.md` (rulings at the top), `docs/style-reference.md`, the translator's report (unverified claims).
 
 ## Judge
 - Accuracy: mistranslation, omission, addition, wrong speaker or addressee, reversed meaning. Quote the JP and say
   what it means.
-- Consistency: glossary names exactly (one-letter slips); honorific relationships stable within a scene.
+- Consistency: glossary names exactly (one-letter slips; Grep `glossary.md` for a name before calling it unlisted);
+  honorific relationships stable within a scene.
 - Jokes and wordplay that lost their punch; abbreviated names or terms (unless the rulings allow them); stock
   phrases that read awkwardly in English ("... GET!").
 - Voice, against each speaker's style-reference row: quirks (〜っス, 〜ぞい, 〜ニャ, ござる, drawn-out 〜ぉ/〜ぅ,

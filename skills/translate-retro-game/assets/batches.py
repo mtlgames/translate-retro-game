@@ -422,6 +422,7 @@ def pairs(names, out, lang2=None):
             text.append(f"   {new.get(k, e.get('en', ''))}")
             if lang2:
                 text.append(f"   [{lang2}] {e.get(lang2, '')}")
+    text.append(f"## END - {len(want)} entries")  # reviewers stop after one Read pass; this tells them they did
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
     print(f"{len(want)} entries to {out}")
@@ -436,7 +437,7 @@ def chapters(synopsis, out):
         slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "chapter"
         path = out / f"{n:02d}_{slug}.txt"
         rows = [f">> {entry_key(e)} | {e.get('speaker', '')} | {e['jp']}\n   {e.get('en', '')}\n" for e in entries if e.get("jp")]
-        path.write_text("".join(rows), encoding="utf-8", newline="\n")
+        path.write_text("".join(rows) + f"## END - {len(rows)} entries\n", encoding="utf-8", newline="\n")
         placed |= {entry_key(e) for e in entries}
         written.add(path.name)
     lost = [k for k, e in index().items() if e.get("jp") and k not in placed]
