@@ -2,7 +2,7 @@
 -- trigger the load. Fill the four PROJECT blocks; leave the rest.
 --   emu.py ROM --out work/qa/warp --script tools/debug/warp.lua --var "SCENE='ch3_castle'" --frames 900 --sheet
 --   options, each --var NAME=1: GOD (pin HP or a timer), NOENC (no random encounters), FAST (instant text, max stats)
---   scenes.py regen also passes SCENE_FLAG/SCENE_VAL (the RAM byte proving the scene is reached): this logs
+--   scene_states.py regen also passes SCENE_FLAG/SCENE_VAL (the RAM byte proving the scene is reached): this logs
 --   "SCENE_OK <scene>" / "SCENE_FAIL <scene>" each time that check flips, and the last line must be SCENE_OK.
 -- Addresses are CPU bus addresses: SNES $7E0000 WRAM, GBA/NDS 0x02000000, PS1 0x80000000. Lua 5.1 safe (DeSmuME).
 
@@ -36,7 +36,7 @@ local function cheats()
   if FAST then --[[ poke(TEXT_SPEED, 0) ]] end
 end
 
-local warped = SCENE == nil or SCENE == ""  -- no SCENE: only cheats and the flag check (scenes.py --sav-cases)
+local warped = SCENE == nil or SCENE == ""  -- no SCENE: only cheats and the flag check (scene_states.py --sav-cases)
 if not warped and not SCENES[SCENE] then error("warp.lua: no scene " .. tostring(SCENE)) end
 local last
 L.on_frame(function(n)

@@ -200,11 +200,26 @@ def read_manifest(path):
 
 
 def read_verdicts(vdir):
-    """id -> (verdict, note, file, file mtime); files read oldest first, so later lines win."""
+    """id -> (verdict, note, file, file mtime); files read oldest first, so later lines win.
+    Each file's first-seen mtime is kept in vdir/.mtimes (by path and content): a copy or clone of work/qa resets
+    mtimes, which reordered yggdra's verdicts (4 fixed sheets read as issues) and made old verdicts look current."""
+    seen_path, seen = os.path.join(vdir, ".mtimes"), {}
+    if os.path.exists(seen_path):
+        for line in open(seen_path, encoding="utf-8"):
+            name, digest, mt = line.rstrip("\n").split("\t")
+            seen[name] = (digest, float(mt))
+    times = {}
+    for f in glob.glob(os.path.join(vdir, "**", "*.tsv"), recursive=True):
+        name, digest = os.path.relpath(f, vdir).replace("\\", "/"), sha1(f)
+        old = seen.get(name)
+        times[f] = old[1] if old and old[0] == digest else os.path.getmtime(f)
+        seen[name] = (digest, times[f])
+    if times:
+        with open(seen_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.writelines(f"{n}\t{d}\t{t!r}\n" for n, (d, t) in sorted(seen.items()))
     out = {}
-    files = sorted(glob.glob(os.path.join(vdir, "**", "*.tsv"), recursive=True), key=lambda f: (os.path.getmtime(f), f))
-    for f in files:
-        mt = os.path.getmtime(f)
+    for f in sorted(times, key=lambda f: (times[f], f)):
+        mt = times[f]
         for n, line in enumerate(open(f, encoding="utf-8-sig"), 1):
             r = [c.strip() for c in line.rstrip("\n").split("\t")]
             if len(r) < 2 or not r[0] or r[0].startswith("#"):
@@ -232,6 +247,9 @@ def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclu
     for i in [i for i, row in known.items() if skip(i + os.path.splitext(row[0])[1])]:
         del known[i]
         print(f"--exclude: dropped {i}")
+    for i in [i for i, row in known.items() if not os.path.exists(row[0])]:   # a rerun wrote fewer pages
+        del known[i]
+        print(f"gone: dropped {i}")
     for d in dirs:
         for p in sorted(glob.glob(os.path.join(d, "**", pattern), recursive=True)):
             i = os.path.splitext(os.path.relpath(p, base))[0].replace("\\", "/")
@@ -519,6 +537,7 @@ def main(argv=None):
         ap.error(f"{a.cmd} needs paths")
     if a.cmd == "init":
         conf = {k: getattr(a, k) for k in ("text_src", "export", "cover", "strings", "mask", "ignore")}
+        os.makedirs(os.path.dirname(os.path.abspath(a.manifest)), exist_ok=True)   # git_root runs git in it
         root = git_root(a.manifest) or os.getcwd()  # stored relative to the repo, read back from there
         for k in ("export", "cover", "strings"):
             conf[k] = conf[k] and os.path.relpath(os.path.abspath(conf[k]), root).replace("\\", "/")

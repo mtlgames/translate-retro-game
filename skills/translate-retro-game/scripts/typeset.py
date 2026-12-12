@@ -88,14 +88,23 @@ def dominant(img, min_alpha=200):
     return c.most_common(1)[0][0] if c else (255, 255, 255)
 
 
-def inpaint(img, box, white_min=170, iters=60):
-    """Remove near-white lettering inside box by diffusing the surrounding colours into it (for text drawn over art)."""
+def inpaint(img, box, white_min=170, iters=60, dark_max=None):
+    """Remove near-white lettering inside box by diffusing the surrounding colours into it (for text drawn over art).
+    dark_max: black lettering with a white rim instead: only dark pixels (< dark_max) within 3 px of rim white and
+    white within 4 px of dark go, so the art's own whites stay (a white mask alone ate them: gloria-union-en)."""
     import numpy as np
     a = np.array(img.convert('RGBA')).astype(float); x0, y0, x1, y1 = box
     reg = a[y0:y1, x0:x1]
+
+    def grow(mask, n):
+        for _ in range(n):
+            m = mask.copy(); m[1:] |= mask[:-1]; m[:-1] |= mask[1:]; m[:, 1:] |= mask[:, :-1]; m[:, :-1] |= mask[:, 1:]; mask = m
+        return mask
     mask = (reg[..., :3].min(axis=2) > white_min) & (reg[..., 3] > 60)
-    for _ in range(2):   # grow over the anti-aliased halo
-        m = mask.copy(); m[1:] |= mask[:-1]; m[:-1] |= mask[1:]; m[:, 1:] |= mask[:, :-1]; m[:, :-1] |= mask[:, 1:]; mask = m
+    if dark_max is not None:
+        dark = (reg[..., :3].max(axis=2) < dark_max) & (reg[..., 3] > 60)
+        mask = (dark & grow(mask, 3)) | (mask & grow(dark, 4))
+    mask = grow(mask, 2)   # the anti-aliased halo
     known = ~mask; cur = reg.copy(); cur[mask] = 0
     for _ in range(iters):
         wsum = np.zeros(mask.shape); acc = np.zeros(reg.shape)

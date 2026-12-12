@@ -6,6 +6,7 @@
 
 --log LOG    runtime scan: the "TEXT <addr> f<frame> <hex bytes>" lines lua/probes/drawlog.lua writes (a log.txt or a
              directory of runs). Prints each distinct drawn string holding Japanese with the frame it first showed.
+             Exit 2 when no log holds a TEXT line (the hook never fired: not a clean pass).
 
 --sjis       Shift-JIS games (most GBA/NDS/PS1): runs of kana/kanji double-byte codes.
 --tbl FILE   custom encodings (most SNES): Thingy table "XX=char" / "XXYY=char"; entries whose char is kana/kanji
@@ -26,12 +27,15 @@
              show, including broken pointers that land mid-line. Each run prints the first pointer slot that
              reaches it ("<- 0x0123A8 +2" = two more). Old pointer arrays your build no longer uses still count,
              so after relocation pass --slots (exact) or list the confirmed-dead runs in --known.
---slots FILE pointers the game really uses (each reaches up to its string's NUL, so runs after leading control
-             codes count), one per line: "SLOT" (hex file offset of a 4-byte GBA pointer) or
+--slots FILE pointers the game really uses (each reaches up to its string's NUL, or the --tbl's {end} code, so runs
+             after leading control codes count), one per line: "SLOT" (hex file offset of a 4-byte GBA pointer) or
              "SLOT TARGET" (target file offset given, for any platform's pointer format). Keeps only runs these
-             reach; replaces the --gba-ptrs word scan. Dump it from your extractor's pointer list.
+             reach; replaces the --gba-ptrs word scan. Dump it from your extractor's pointer list: string pointers
+             only. A pointer into code reads on to the next {end} byte, which with a table mapping 00 to a kana is
+             noise (Yggdra: 285 runs); with NUL as the end such a gate used to pass because every reach stopped at
+             the first 00, real text included.
 --known FILE runs to stop reporting, one hex offset per line (anything after it is a note): Japanese you keep on
-             purpose, kana order tables, dead arrays you checked. A run is dropped if a listed offset falls in it.
+             purpose, kana order tables, dead arrays you checked. A run is dropped if a listed offset falls in it (or 2 bytes before).
 --dbcs       (with --sjis --slots) the engine reads every byte >= 0x80 as the lead of a 2-byte code: walk each
              pointed-to string from its start in those steps instead of scanning byte by byte, so English packed
              into private 2-byte codes (build-time VWF cells) is not misread as kanji out of step.
@@ -115,12 +119,12 @@ def refs(ptrs, s, e):
     return out
 
 
-def slot_reach(ptrs, b, cap=0x10000):
-    """--slots: each pointer reaches from its target to the string's NUL terminator, so a run that follows leading
-    control codes ("n0S075「...") still counts. -> sorted (target, end, slot)."""
+def slot_reach(ptrs, b, cap=0x10000, ends=(b"\0",)):
+    """--slots: each pointer reaches from its target to the string's terminator (NUL, or the --tbl's {end}/{goto}
+    codes), so a run that follows leading control codes ("n0S075「...") still counts. -> sorted (target, end, slot)."""
     out = []
     for t, slot in ptrs:
-        end = b.find(b"\0", t, t + cap)
+        end = min((e for e in (b.find(x, t, t + cap) for x in ends) if e >= 0), default=-1)
         out.append((t, end if end >= 0 else t + 1, slot))
     return sorted(out)
 
@@ -217,14 +221,18 @@ LOG = re.compile(r"^TEXT ([0-9A-Fa-f]+) f(\d+) ([0-9A-Fa-f]*)[ \t]*$", re.M)
 
 def log_hits(path, char_at, min_chars):
     """drawlog.lua lines in a log.txt (or every log.txt under a directory) -> (frame, address, bytes) for each
-    distinct drawn string holding a Japanese run, in frame order."""
+    distinct drawn string holding a Japanese run, in frame order. Exits 2 when no run logged a string at all."""
     paths = [os.path.join(r, "log.txt") for r, _, fs in os.walk(path) if "log.txt" in fs] or [path]
-    hits = {}
+    hits, lines = {}, 0
     for p in paths:
         for addr, frame, hx in LOG.findall(open(p, encoding="utf-8", errors="replace").read()):
-            s = bytes.fromhex(hx)
+            s, lines = bytes.fromhex(hx), lines + 1
             if (addr, s) not in hits and scan(s, char_at, 0, len(s), min_chars):
                 hits[(addr, s)] = (int(frame), int(addr, 16), s)
+    if not lines:  # guardian: a run that died before the hook fired passed as "0 drawn strings with Japanese"
+        print(f"{path}: no TEXT lines: the draw hook never fired (DRAW_PC/PTR, --debugger on PS1, or the run failed)",
+              file=sys.stderr)
+        sys.exit(2)
     return sorted(hits.values())
 
 
@@ -277,7 +285,9 @@ def main(argv=None):
     b = open(a.built, "rb").read()
     orig = open(a.orig, "rb").read() if a.orig else None
     ptrs = load_slots(a.slots, b) if a.slots else gba_ptrs(b) if a.gba_ptrs else None
-    reach = slot_reach(ptrs, b) if a.slots else None
+    # a table whose 00 is a character (Hachiemon 00=あ) ends strings at its {end} code: NUL there emptied every reach
+    ends = [k for k, c in entries.items() if c.startswith(("{end", "{goto"))] if a.tbl else []
+    reach = slot_reach(ptrs, b, ends=ends or (b"\0",)) if a.slots else None
     known = sorted(t[0] for t in hex_lines(a.known) if t) if a.known else []
     spans = a.range + ([ln.split("#")[0].strip() for ln in open(a.ranges, encoding="utf-8-sig")] if a.ranges else [])
     ranges = merge_ranges([s for s in spans if s]) or [(0, len(b) - 1)]
@@ -299,7 +309,7 @@ def main(argv=None):
             slots = (refs_reach(reach, s, e) if a.slots else refs(ptrs, s, e)) if ptrs is not None else None
             if slots == []:
                 continue
-            if pointed(known, s, e):
+            if pointed(known, s - 2, e):  # 2 before: skipping a code's argument moved yggdra's known 6E31 run to 6E32
                 skipped += 1
                 continue
             found.append((s, e, slots))

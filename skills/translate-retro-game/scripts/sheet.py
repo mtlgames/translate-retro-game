@@ -9,7 +9,8 @@ Use this instead of ad-hoc PIL crop/resize/paste snippets: it already does singl
 SRC is a directory (takes its f<frame>.png in name order), PNG files, or a quoted glob ("work/qa/f00[3-4]*.png").
 Any 8-bit-or-less PNG works (RGB, RGBA, grey, palette).
 --changed keeps a frame only when more than that fraction of its pixels differ from the last kept frame, so a
-static screen held for 600 frames costs one tile, not ten. Read the sheet instead of the individual PNGs: one
+static screen held for 600 frames costs one tile, not ten. With --crop only the box is compared, so an animated
+background doesn't keep every frame. Read the sheet instead of the individual PNGs: one
 image Read instead of sixteen.
 --max N       tiles per page; more frames go to sheet_2.png, sheet_3.png... (no frame is dropped). Pages also
               stay within 2000 px a side (fewer columns or tiles), since readers shrink larger images.
@@ -115,13 +116,14 @@ def is_blank(img, tol=8):
     return all(abs(r[x] - ref[x % 3]) <= tol for r in rows for x in range(0, w * bpp) if x % bpp < 3)
 
 
-def select(paths, changed):
+def select(paths, changed, box=None):
     kept, last = [], None
     for p in paths:
         img = read_png(p)
-        if last is None or diff(last, img) > changed:
+        part = crop(img, *box) if box else img  # with --crop only the box counts: an animated stage kept every frame
+        if last is None or diff(last, part) > changed:
             kept.append((p, img))
-            last = img
+            last = part
     return kept
 
 
@@ -132,10 +134,13 @@ def sheet(imgs, cols, out, div=1):
     canvas = [bytearray(b"\x40\x00\x40" * W) for _ in range(H)]
     for k, (iw, _, bpp, rows) in enumerate(rgb(img) for img in imgs):
         ox, oy = (k % cols) * (w + 2), (k // cols) * (h + 2)
-        for y in range(min(h, len(rows) // div)):
-            src = rows[y * div]
-            for x in range(iw // div):
-                p = x * div * bpp
+        # --div sizes the cell from the largest frame; smaller frames shrink only to fit it (guardian: 320x240
+        # dialogue in a sheet with 640x480 FMV frames came out at 160x120, unreadable)
+        d = max(1, -(-iw // w))
+        for y in range(min(h, len(rows) // d)):
+            src = rows[y * d]
+            for x in range(iw // d):
+                p = x * d * bpp
                 canvas[oy + y][(ox + x) * 3:(ox + x) * 3 + 3] = src[p:p + 3]
     write_png(out, W, H, [bytes(c) for c in canvas])
     return out
@@ -165,6 +170,20 @@ def zoom(img, n):
     for r in rows:
         out += [b"".join(r[x * bpp:(x + 1) * bpp] * n for x in range(w))] * n
     return w * n, h * n, bpp, out
+
+
+def fit(img, w, h):
+    """img at w x h when it is an integer multiple or fraction of that size, past a sheet() border: play.py's step
+    shots are x2 with a 1 px frame, emu.py's frames x1, and SKILL.md's replay check --compares the two."""
+    iw, ih, bpp, rows = img
+    if (iw, ih) == (w, h):
+        return img
+    if iw < w:
+        return zoom(img, w // iw)
+    n, b = iw // w, (iw % w) // 2
+    out = [b"".join(rows[b + y * n][(b + x * n) * bpp:(b + x * n + 1) * bpp] for x in range(w))
+           for y in range(min(h, (ih - b) // n))]
+    return w, len(out), bpp, out
 
 
 def rgb(img):
@@ -208,16 +227,16 @@ def make(d, cols=4, div=None, limit=16, changed=0.0, out=None, lo=None, hi=None,
         raise SystemExit(f"no f<frame>.png matched {d}")
     if div is None:
         div = 1 if box or scale > 1 else 2  # a crop or zoom is for reading small text: never halve it again
-    kept = select(paths, changed) if changed else [(p, read_png(p)) for p in paths]
+    kept = select(paths, changed, box) if changed else [(p, read_png(p)) for p in paths]
 
     def view(img):
         return zoom(rotate(crop(img, *box) if box else img, turn), scale)
     imgs = []
-    for p, img in kept:
-        img = view(img)
+    for p, raw in kept:
+        img = view(raw)
         if compare:  # a directory (same-named frames) or one PNG to pair with every frame
             q = os.path.join(compare, os.path.basename(p)) if os.path.isdir(compare) else compare
-            other = view(read_png(q)) if os.path.exists(q) else (img[0], img[1], 3, [bytes(img[0] * 3)] * img[1])
+            other = view(fit(read_png(q), *raw[:2])) if os.path.exists(q) else (img[0], img[1], 3, [bytes(img[0] * 3)] * img[1])
             img = side(img, other)
         imgs.append(img)
     w, h = max(i[0] for i in imgs) // div + 2, max(i[1] for i in imgs) // div + 2
@@ -272,6 +291,13 @@ def _selftest():
         assert [os.path.basename(x) for x in pages] == ["sheet.png", "sheet_2.png", "sheet_3.png"]
         big = make(t, cols=4, limit=16, scale=600, out=os.path.join(t, "z.png"))  # 1200 px tiles: 1 per page
         assert len(big) == 5 and read_png(big[0])[:2] == (1202, 1202)
+        anim = [os.path.join(t, f"a{k}.png") for k in range(4)]  # left pixel animates, the box (right pixel) holds
+        for k, p in enumerate(anim):
+            write_png(p, 2, 1, [bytes([k * 60] * 3 + [200] * 3)])
+        assert len(select(anim, 0.1)) == 4 and len(select(anim, 0.1, (1, 0, 1, 1))) == 1  # Hachiemon: 570k tokens
+        hi, lo = (4, 4, 3, [bytes(12)] * 4), (2, 2, 3, [bytes([1] * 3 + [2] * 3), bytes([3] * 3 + [4] * 3)])
+        rows = read_png(sheet([hi, lo], 2, os.path.join(t, "mixed.png"), div=2))[3]  # guardian: 640x480 beside 320x240
+        assert rows[1][4 * 3:6 * 3] == bytes([3] * 3 + [4] * 3), "the smaller frame keeps its pixels: cell = big / div"
     print("selftest ok")
 
 

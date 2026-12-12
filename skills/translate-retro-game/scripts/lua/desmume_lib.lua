@@ -35,7 +35,10 @@ function L.on_exec(addr, fn)
   execFns[addr][#execFns[addr] + 1] = fn
 end
 -- CPU and DMA accesses both fire. fn(addr, size); read the value with memory.readbyte etc.
-function L.on_read(lo, hi, fn) memory.registerread(lo, hi - lo + 1, L.safe(fn)) end
+function L.on_read(lo, hi, fn)  -- busy: memory.readbyte inside fn re-fires it (C stack overflow)
+  local busy = false
+  memory.registerread(lo, hi - lo + 1, L.safe(function(...) if not busy then busy = true; fn(...); busy = false end end))
+end
 function L.on_write(lo, hi, fn) memory.registerwrite(lo, hi - lo + 1, L.safe(fn)) end
 function L.pc() return memory.getregister("arm9.r15") end
 local function outpath(p) return (p:match("^%a:") or p:match("^/")) and p or OUT .. p end
@@ -117,6 +120,7 @@ end))
 
 local frameFns = {}
 function L.on_frame(fn) frameFns[#frameFns + 1] = fn end
+function L.stop() L.stopped = true end  -- the driver ends the run (final shot, STATE_OUT) at this frame's check
 
 local shotset = {}
 for _, f in ipairs(SHOTS or {}) do shotset[f] = true end
@@ -141,7 +145,7 @@ emu.registerafter(L.safe(function()
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then savestate.save(string.format("%ss%06d.dst", OUT, n)) end
   for _, fn in ipairs(frameFns) do fn(n) end
-  local stop = FRAMES and n >= FRAMES or (not FRAMES and L.route_done())
+  local stop = L.stopped or FRAMES and n >= FRAMES or (not FRAMES and L.route_done())
   if stop and not ending then
     ending = true
     L.shot("final.png")

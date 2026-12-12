@@ -164,6 +164,61 @@ class GfxTools(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("not in the CPK: c.bin", r.stderr)
 
+    def test_cpk_itoc_only_lists_and_rebuilds_by_id(self):
+        # gloria-union-en DATA.DNS: an ITOC-only CPK (no names) listed nothing and rebuild refused it
+        import cpk
+        def utf(cols, rows, blob=b""):  # @UTF table, every column per row; types 2/4/6, 0xB = (offset, size) into blob
+            fmt = {2: ">H", 4: ">I", 6: ">Q", 0xB: ">II"}
+            strs = b"<NULL>\0" + b"".join(n.encode() + b"\0" for n, _ in cols)
+            offs = [7 + sum(len(n) + 1 for n, _ in cols[:i]) for i in range(len(cols))]
+            schema = b"".join(bytes([0x50 | t]) + struct.pack(">I", o) for (_, t), o in zip(cols, offs))
+            body = b"".join(struct.pack(fmt[t], *(r[n] if t == 0xB else (r[n],))) for r in rows for n, t in cols)
+            ro = 24 + len(schema); so = ro + len(body); do = so + len(strs)
+            hdr = struct.pack(">IIIIHHI", ro, so, do, 0, len(cols), sum(struct.calcsize(fmt[t]) for _, t in cols), len(rows))
+            return b"@UTF" + struct.pack(">I", do + len(blob)) + hdr + schema + body + strs + blob
+        sub = lambda w, rows: cpk._subtable(utf([("ID", 2), ("FileSize", w), ("ExtractSize", w)], []),
+                                            b"".join(struct.pack(">H" + "HI"[w == 4] * 2, *x) for x in rows))
+        low, high = sub(2, [(0, 5, 5), (1, 4, 9)]), sub(4, [])  # id 1 kept CRILAYLA-compressed: 4 stored, 9 unpacked
+        outer = utf([("FilesL", 4), ("FilesH", 4), ("DataL", 0xB), ("DataH", 0xB)],
+                    [{"FilesL": 2, "FilesH": 0, "DataL": (0, len(low)), "DataH": (len(low), len(high))}], low + high)
+        itoc = b"ITOC\xff\0\0\0" + struct.pack("<I", len(outer)) + bytes(4) + outer
+        info = utf([(n, 6) for n in ("ItocOffset", "ItocSize", "ContentOffset", "ContentSize", "EnabledDataSize",
+                                     "EnabledPackedSize")] + [("Align", 2)],
+                   [{"ItocOffset": 0x800, "ItocSize": len(itoc), "ContentOffset": 0x1000, "ContentSize": 0x1000,
+                     "EnabledDataSize": 9, "EnabledPackedSize": 14, "Align": 0x800}])
+        img = bytearray(0x1804)
+        img[:16 + len(info)] = b"CPK ".ljust(16, b"\0") + info
+        img[0x800:0x800 + len(itoc)] = itoc
+        img[0x1000:0x1005], img[0x1800:0x1804] = b"AAAAA", b"CMP!"
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d, "x.cpk"); src.write_bytes(img)
+            self.assertEqual(run("cpk.py", "list", src).stdout.split("\n")[:2],
+                             ["      4096         5         5 0", "      6144         4         9 1"])
+            self.assertEqual(cpk.rebuild(str(src), {}), bytes(img))  # identity
+            out = Path(d, "out.cpk"); out.write_bytes(cpk.rebuild(str(src), {"0": b"EN" * 0x9000}))  # > 0xFFFF: DataH
+            _, ents = cpk.open_cpk(str(out))
+            self.assertEqual([(e.name, e.csize, e.size) for e in ents], [("0", 0x12000, 0x12000), ("1", 4, 9)])
+            self.assertEqual(out.read_bytes()[ents[1].off:ents[1].off + 4], b"CMP!")
+            with self.assertRaisesRegex(ValueError, "not in the CPK: 7"):
+                cpk.rebuild(str(src), {"7": b""})
+
+    def test_inpaint_dark_lettering_keeps_the_arts_whites(self):
+        # gloria-union-en: black letters with a white rim; the white-only mask also ate the art's own white
+        from PIL import Image
+        import typeset
+        img = Image.new("RGBA", (40, 12), (90, 120, 200, 255))
+        for x in range(4, 12):
+            for y in range(3, 9):
+                img.putpixel((x, y), (255, 255, 255, 255))   # rim
+        for x in range(6, 10):
+            for y in range(5, 7):
+                img.putpixel((x, y), (0, 0, 0, 255))          # letter
+        for x in range(30, 36):
+            img.putpixel((x, 6), (255, 255, 255, 255))       # a white highlight in the art, far from any letter
+        out = typeset.inpaint(img, (0, 0, 40, 12), dark_max=60)
+        self.assertGreater(min(out.getpixel((7, 5))[:3]), 60)           # the letter is gone
+        self.assertEqual(out.getpixel((32, 6)), (255, 255, 255, 255))   # the highlight stays
+
     def test_sfo_sets_a_title_with_multibyte_past_the_old_length(self):
         import sfo
         keys, data = b"CATEGORY\0TITLE\0\0\0", b"UG\0\0" + b"Cube\0".ljust(32, b"\0")

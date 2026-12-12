@@ -80,6 +80,16 @@ class DrawLog(unittest.TestCase):
         self.assertEqual(jp_left.LOG.findall(line), [("83AA38", "120", "1011")])
         self.assertEqual(textcover.TEXT.findall(line), ["83AA38"])
 
+    def test_textcover_runs_for_nothing_says_why(self):  # guardian: --runs-for printed nothing for changed text
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/cover/run1")
+            Path(d, "cover/run1/log.txt").write_text("TEXT 1234\n")
+            Path(d, "strings.tsv").write_text("a\t1234\nb\t5678\n")
+            self.assertEqual(run(SCRIPTS / "textcover.py", f"{d}/cover", f"{d}/strings.tsv", "--runs-for", "a").returncode, 0)
+            r = run(SCRIPTS / "textcover.py", f"{d}/cover", f"{d}/strings.tsv", "--runs-for", "b")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("copy the build's strings.tsv", r.stderr)
+
     def test_jp_left_log(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "jp.tbl").write_text("10=あ\n11=い\n20=A\n21=B\n", encoding="utf-8")
@@ -93,6 +103,10 @@ class DrawLog(unittest.TestCase):
             Path(d, "clean.txt").write_text("TEXT 83AA40 f12 2021\n")
             self.assertEqual(run(SCRIPTS / "jp_left.py", "--log", f"{d}/clean.txt", "--tbl", f"{d}/jp.tbl").returncode, 0)
             self.assertNotEqual(run(SCRIPTS / "jp_left.py", "--tbl", f"{d}/jp.tbl").returncode, 0)  # no BUILT, no --log
+            Path(d, "dead.txt").write_text("final frame 0\n")  # guardian: the run died, the scan passed blind
+            r = run(SCRIPTS / "jp_left.py", "--log", f"{d}/dead.txt", "--tbl", f"{d}/jp.tbl")
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("no TEXT lines", r.stderr)
 
     def test_jp_left_skips_control_arguments(self):
         # tybo: "{pause:1}" followed by its argument byte read as kana made every English line "Japanese"
@@ -104,6 +118,17 @@ class DrawLog(unittest.TestCase):
             Path(d, "log.txt").write_text("TEXT 84C950 f5 20F9101020\n")
             r = run(SCRIPTS / "jp_left.py", "--log", f"{d}/log.txt", "--tbl", f"{d}/jp.tbl")
             self.assertIn("A{pause:1}あA", r.stdout)
+
+    def test_jp_left_slots_end_at_the_tables_end_code(self):
+        # Hachiemon: 00=あ and FF ends a string; reach stopped at the first あ (NUL), so --slots passed with kana left
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "jp.tbl").write_text("00=あ\n02=う\n0A=こ\n15=そ\n25=よ\n30=に\n20=A\nFF={end:1}\n", encoding="utf-8")
+            Path(d, "rom.gba").write_bytes((0x08000008).to_bytes(4, "little") + b"\x20" * 4
+                                           + bytes.fromhex("000A30250215 00 FF00"))
+            Path(d, "slots.txt").write_text("0\n")
+            r = run(SCRIPTS / "jp_left.py", f"{d}/rom.gba", "--tbl", f"{d}/jp.tbl", "--slots", f"{d}/slots.txt")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("あこにようそあ", r.stdout)
 
     @unittest.skipUnless(os.environ.get("MESEN"), "set MESEN to a Mesen.exe to run drawlog.lua on a tiny ROM")
     def test_drawlog_follows_jump_codes(self):
@@ -199,7 +224,8 @@ class Bps(unittest.TestCase):
 
     def test_selftests(self):  # tybo: guard blocked `&& git commit` on a later line; sheet --crop outside the frame;
         # qa_gate init --glob took frame dirs; jp_left needed ~1300 --range args; textcover lost old builds' sweeps
-        for script in ("hooks/guard_bash.py", "sheet.py", "qa_gate.py", "jp_left.py", "textcover.py"):
+        # Hachiemon: batches' comma-separated Avoid forms never matched; merge added "status" to every entry
+        for script in ("hooks/guard_bash.py", "sheet.py", "qa_gate.py", "jp_left.py", "textcover.py", "../assets/batches.py"):
             r = run(SCRIPTS / script, "--selftest")
             self.assertEqual(r.returncode, 0, script + r.stderr)
 

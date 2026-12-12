@@ -16,7 +16,8 @@ PS1: --bios (else emu.py's env PSX_BIOS / tools/bios lookup) is kept in SESSION/
 --sav is copied to SESSION/card.mcd, which every step boots with and keeps the game's writes in (the card is not
 part of a savestate).
 --script/--var (new session only) are kept in SESSION/script.txt and passed to emu.py on every step: a cheat
-(pinned HP, no encounters) that lasts the whole session.
+(pinned HP, no encounters) that lasts the whole session. Not a warp: it would warp again on every step; warp once
+with emu.py --state-out and start the session with --state.
 PSP: SESSION/memstick is the session's own memstick: empty (a new console) unless --sav seeds it on the new session.
 SESSION holds rom.txt, NNNN.<state>, NNNN.png and log.tsv (step, presses), so a report can cite steps.
 --every N also shoots every N frames during the step and prints contact sheets of 12 frames each first

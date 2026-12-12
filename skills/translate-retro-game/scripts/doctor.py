@@ -120,10 +120,16 @@ def guard(repo):
 def copies(repo):
     """tools/X.py that is an old copy of the skill's scripts/X.py: the copy keeps the bugs the skill fixed since
     (tybo shipped three patches with original ROM data through a copied bps.py)."""
+    def text(p):  # an autocrlf checkout of either side is not a stale copy
+        return p.read_bytes().replace(b"\r\n", b"\n")
     stale = [p.name for p in sorted((repo / "tools").glob("*.py"))
-             if (SKILL / "scripts" / p.name).exists() and p.read_bytes() != (SKILL / "scripts" / p.name).read_bytes()]
-    return not stale, (f"differ from the skill's scripts/: {', '.join(stale)} (call $SKILL/scripts/<name> instead, "
-                       "or rename a game-specific tool)" if stale else "no stale copies of skill scripts in tools/")
+             if (SKILL / "scripts" / p.name).exists() and text(p) != text(SKILL / "scripts" / p.name)]
+    # SKILL.md has the build keep its own tbl/bps/romdiff copies: those get re-copied, the rest called through $SKILL
+    kept = [n for n in stale if n in ("tbl.py", "bps.py", "romdiff.py")]
+    fix = "; ".join(s for s in (kept and f"re-copy {', '.join(kept)} from $SKILL/scripts/",
+                                len(kept) < len(stale) and "call the others as $SKILL/scripts/<name>") if s)
+    return not stale, (f"differ from the skill's scripts/: {', '.join(stale)} ({fix}; rename a game-specific fork)"
+                       if stale else "no stale copies of skill scripts in tools/")
 
 
 def smoke(repo, cmd):

@@ -16,6 +16,7 @@
     python -X utf8 tools/batches.py terms                 names and term families in 2+ batches missing from glossary.md
 
 Copied from the skill's assets/batches.py. Fit the ADAPTER section to this game's text format; the rest is shared.
+--selftest exercises the shipped ADAPTER's format ([n], [var], max): refit its fixture or drop it once you fit yours.
 Batch TSV: id, speaker, form, limit, JP. Output: work/tl/bNNN.out.tsv, id<TAB>English, every id once, same order
 (or bNNN.out.json, one {"id": "English"} object in the same order).
 """
@@ -39,6 +40,7 @@ BLANK = " 　"
 TOKEN = re.compile(r"\[[^\]\n]*\]")  # control codes and placeholders; must survive translation
 FREE = {"[n]"}  # layout codes the English may place freely; one ending in ":" frees every argument ("{pause:")
 VARIABLE = r"\[var[^\]]*\]"  # a number the game draws: "1st" comes out as "1th"
+PRINTF = re.compile(r"%[-+ 0#]*\d*(?:\.\d+)?[cdiouxXeEfgGs]")  # sprintf'd text: EN keeps JP's conversions in order
 HONORIFICS = {}  # per the glossary ruling, e.g. {"先生": "-sensei", "さん": "-san"}; empty if honorifics are dropped
 NEWLINE = "\\n"  # how the script writes a line break inside en, e.g. "[nl]"
 PADS = set()  # codes that draw a blank cell (e.g. "[F4]"): placed freely, and count as blanks in the leading-blank check
@@ -47,6 +49,8 @@ LISTS = set()  # box groups whose line breaks separate records (place lists, "NA
 # script/*.csv and *.tsv: this game's header name for each field; a file without the id and jp columns
 # (a name map, a lookup table) is not script and is skipped.
 COLUMNS = {"id": "id", "jp": "jp", "en": "en", "max": "max", "speaker": "speaker", "box": "box", "dup": "dup"}
+ENTRIES = "entries"  # script/*.json: a list of entries, or an object holding it under this key ("strings"); an object
+# without the key (a width table) is skipped
 
 _KEY = {}  # id(entry) -> (entry, its key): id, or file:id when the id repeats across script files; holding the
 # entry keeps its id from being reused by another dict
@@ -59,10 +63,12 @@ def docs():
     for path in sorted(p for ext in ("json", "csv", "tsv") for p in SCRIPT.rglob(f"*.{ext}")):
         if path.suffix == ".json":
             doc = json.loads(path.read_text(encoding="utf-8"))
-            entries = doc["entries"] if isinstance(doc, dict) else doc
+            if isinstance(doc, dict) and ENTRIES not in doc:  # a config beside the script (yggdra's windows.json)
+                continue
+            entries = doc[ENTRIES] if isinstance(doc, dict) else doc
         else:
             with open(path, encoding="utf-8-sig", newline="") as f:
-                reader = csv.DictReader(f, delimiter="\t" if path.suffix == ".tsv" else ",")
+                reader = csv.DictReader(f, **dialect(path))
                 doc = {"fields": reader.fieldnames or [], "rows": list(reader)}
             if COLUMNS["id"] not in doc["fields"] or COLUMNS["jp"] not in doc["fields"]:
                 continue
@@ -82,12 +88,18 @@ def docs():
     yield from loaded
 
 
+def dialect(path):
+    """TSV is plain tabs: csv's default quoting ate a quote opening a field (guardian: `"I'm starving!" she laughed`
+    lost both quotes) and doubled the rest on write. CSV keeps standard quoting."""
+    return dict(delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None) if path.suffix == ".tsv" else dict(delimiter=",")
+
+
 def write_doc(path, doc):
     if path.suffix == ".json":
         path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
         return
     with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, doc["fields"], delimiter="\t" if path.suffix == ".tsv" else ",", lineterminator="\n")
+        w = csv.DictWriter(f, doc["fields"], lineterminator="\n", **dialect(path))
         w.writeheader()
         w.writerows(doc["rows"])
 
@@ -143,7 +155,7 @@ def story(synopsis):
             for g in line.split(":", 1)[1].split():
                 for path in sorted(SCRIPT.glob(g)):
                     doc = json.loads(path.read_text(encoding="utf-8"))
-                    out[-1][1].extend(doc["entries"] if isinstance(doc, dict) else doc)
+                    out[-1][1].extend(doc[ENTRIES] if isinstance(doc, dict) else doc)
     return out
 
 
@@ -189,7 +201,8 @@ def glossary():
     for line in GLOSSARY.read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if line.startswith("|") and len(cells) >= 2 and cells[0] not in ("JP", "") and not set(cells[0]) <= set("-: "):
-            avoid = [x.strip() for x in cells[4].split("/") if x.strip()] if len(cells) > 4 else []
+            # commas too: "Bran, Plann" read as one form never matched, so the Avoid check passed silently
+            avoid = [x.strip() for x in re.split(r"[/,]", cells[4]) if x.strip()] if len(cells) > 4 else []
             rows.append(([x.strip() for x in cells[0].split("/")], [x.strip() for x in cells[1].split("/")], avoid))
     return rows
 
@@ -212,20 +225,31 @@ def problems(entry, en, terms):
             out.append(f"{side} blank differs from the JP")
     if re.search(r"\\u[0-9a-fA-F]{4}", en) or "\t" in en:
         out.append("escape sequence or tab in the English")
+    # beet: descs padded with spaces to a measured wrap of 36 split words in a box that wraps at 38
+    if re.search(r" {3,}", plain.strip(BLANK)) and not re.search(f"[{BLANK}]{{2,}}", jp):
+        out.append("run of spaces inside the English (padding to force a wrap? use the line-break code)")
     want = Counter(t.lower() for t in TOKEN.findall(jp) if not free(t))  # [color 0f] == [color 0F]
     have = Counter(t.lower() for t in TOKEN.findall(en) if not free(t))
     if want != have:
         out.append(f"control codes differ: JP {dict(want)} EN {dict(have)}")
+    # only where the JP has conversions: elsewhere an English "100%" is plain text (guardian, printed by shot)
+    if (fmt := [c[-1] for c in PRINTF.findall(jp)]) and fmt != [c[-1] for c in PRINTF.findall(en)]:
+        out.append(f"printf conversions differ: JP {fmt} EN {[c[-1] for c in PRINTF.findall(en)]}")
     if re.search(VARIABLE + r"(st|nd|rd|th)\b", en):
         out.append('ordinal suffix after a variable (write "No. [var]")')
     jp_plain = TOKEN.sub("", jp)
     en_terms = " ".join(TOKEN.sub(lambda m: " " if free(m[0]) else m[0], en).replace(NEWLINE, " ").split()).lower()
     for jps, ens, avoid in terms:
-        if any(has_term(jp_plain, j) for j in jps) and not any(" ".join(e.split()).lower() in en_terms for e in ens):
+        hit = any(has_term(jp_plain, j) for j in jps)
+        if hit and not any(" ".join(e.split()).lower() in en_terms for e in ens):
             out.append(f"glossary: {jps[0]} -> {ens[0]}")
-        out += [f"glossary Avoid: {a}" for a in avoid if re.search(rf"\b{re.escape(a)}\b", en)]
+        # only where the JP names the term: "Gang" the English word is no misspelt Gangr (gloria-union-en)
+        out += [f"glossary Avoid: {a}" for a in avoid if (hit or not any(jps)) and re.search(rf"\b{re.escape(a)}\b", en)]
+    # only right after a glossary name: お疲れさん, みなさん, 許さん are no honorifics (52 false hits on guardian);
+    # a glossary row for name + honorific (a title: 海賊王様 | Pirate King) rules that pair itself
+    names = [j for jps, _, _ in terms for j in jps]
     for jp_form, en_form in HONORIFICS.items():
-        if jp_form in jp_plain and en_form.lower() not in en.lower():
+        if any(n + jp_form in jp_plain and n + jp_form not in names for n in names) and en_form.lower() not in en.lower():
             out.append(f"honorific {jp_form} needs {en_form}")
     if entry.get("box") in LISTS and len(lines(en)) != len(lines(jp)):  # a reflow joined records: blank rows in game
         out.append(f"list has {len(lines(en))} lines, JP {len(lines(jp))}")
@@ -353,7 +377,9 @@ def merge(new, overwrite):
                 if "_row" in e:
                     e["_row"][COLUMNS["en"]] = new[entry_key(e)]
                 else:
-                    e["en"], e["status"] = new[entry_key(e)], "done"
+                    e["en"] = new[entry_key(e)]
+                    if "status" in e:  # a format without the field doesn't get one per merged entry
+                        e["status"] = "done"
                 touched = True
                 changed += 1
         if touched:
@@ -532,7 +558,7 @@ def _selftest():
         ROOT = Path(d)
         TL, SCRIPT, GLOSSARY = ROOT / "work/tl", ROOT / "script", ROOT / "glossary.md"
         SCRIPT.mkdir()
-        GLOSSARY.write_text("| JP | EN | max | notes | Avoid |\n|---|---|---|---|---|\n| ミン | Min | | | Minn |\n", encoding="utf-8")
+        GLOSSARY.write_text("| JP | EN | max | notes | Avoid |\n|---|---|---|---|---|\n| ミン | Min | | | Mynn, Minn |\n", encoding="utf-8")
         script = [{"id": "a", "jp": "ミンが来た[n]", "en": "", "max": 20}, {"id": "b", "jp": "タイミング", "en": ""},
                   {"id": "c", "jp": "", "en": ""}, {"id": "d", "jp": "[var]番", "en": "", "max": 8}]
         (SCRIPT / "s.json").write_text(json.dumps(script), encoding="utf-8")
@@ -550,7 +576,7 @@ def _selftest():
         out.write_text("a\tMinn and Min came\nb\tTiming\nd\tNo. [var]\n", encoding="utf-8")
         assert main(["check", "b001"]) == 1  # the Avoid spelling
         out.write_text("a\tMin came\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
-        assert main(["merge", "b001"]) == 0 and index()["b"]["en"] == "The timing"
+        assert main(["merge", "b001"]) == 0 and index()["b"]["en"] == "The timing" and "status" not in index()["b"]
         assert main(["check"]) == 0
         out.write_text("a\tMin arrived\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         try:

@@ -6,6 +6,15 @@ local gba = SYSTEM == "gba"
 local snes, cpuMem = emu.cpuType.snes, emu.memType.snesMemory
 if gba then snes, cpuMem = emu.cpuType.gba, emu.memType.gbaMemory end
 local ALL = gba and 0x0FFFFFFF or 0xFFFFFF  -- whole bus; a GBA range ending at 0xFFFFFFFF never fires
+-- Each run starts in a private OUT/_mesen copy; repo scripts open "../debug/x" relative to the Mesen folder itself
+if MESEN_HOME then
+  local function home(p) return (type(p) ~= "string" or p:match("^%a:") or p:match("^[/\\]")) and p or MESEN_HOME .. p end
+  local df, lf, open, lines = dofile, loadfile, io.open, io.lines
+  dofile = function(p) return df(home(p)) end
+  loadfile = function(p, ...) return lf(home(p), ...) end
+  io.open = function(p, ...) return open(home(p), ...) end
+  io.lines = function(p, ...) return lines(home(p), ...) end
+end
 
 local logf = assert(io.open(OUT .. "log.txt", "w"))
 function L.log(s) logf:write(tostring(s) .. "\n"); logf:flush() end
@@ -146,6 +155,7 @@ end), emu.eventType.inputPolled)
 
 local frameFns = {}
 function L.on_frame(fn) frameFns[#frameFns + 1] = fn end
+function L.stop() L.stopped = true end  -- the driver ends the run (final shot, STATE_OUT) at its next frame check
 emu.addEventCallback(L.safe(function()
   L.frame = L.frame + 1
   local q = queue[1]
@@ -163,7 +173,7 @@ local function begin()
     local n = f - start
     if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
     if (STATE_EVERY or 0) > 0 and n > 0 and n % STATE_EVERY == 0 then L.save_state(string.format("%ss%06d.mss", OUT, n)) end
-    local stop = FRAMES and n >= FRAMES or (not FRAMES and L.route_done())
+    local stop = L.stopped or FRAMES and n >= FRAMES or (not FRAMES and L.route_done())
     if stop and not ending then
       ending = true
       L.shot("final.png")

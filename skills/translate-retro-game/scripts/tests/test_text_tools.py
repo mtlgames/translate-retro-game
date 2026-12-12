@@ -46,6 +46,33 @@ class Batches(unittest.TestCase):
     def script(self, name, entries):
         (batches.SCRIPT / name).write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
 
+    def test_guardian_script_formats(self):  # quotes in TSV, {"strings": [...]} JSON, sprintf'd text
+        tsv = 'id\tjp\ten\nq\t猫\t"I\'m starving!" she laughed.\n'
+        (batches.SCRIPT / "a.tsv").write_text(tsv, encoding="utf-8")
+        self.assertEqual(batches.index()["q"]["en"], '"I\'m starving!" she laughed.')
+        path, doc, _ = next(batches.docs())
+        batches.write_doc(path, doc)
+        self.assertEqual(path.read_text(encoding="utf-8"), tsv)
+        (batches.SCRIPT / "b.json").write_text(json.dumps({"strings": [{"id": "s", "jp": "犬", "en": ""}]}))
+        with patch.object(batches, "ENTRIES", "strings"):
+            self.assertIn("s", batches.index())
+        entry = {"id": "p", "jp": "%dの%s"}
+        self.assertEqual(batches.problems({"id": "x", "jp": "全部"}, "100% done", []), [])
+        self.assertEqual(batches.problems(entry, "%s's %d", []), ["printf conversions differ: JP ['d', 's'] EN ['s', 'd']"])
+        self.assertEqual(batches.problems(entry, "%d of %s", []), [])
+        terms = [(["美由紀"], ["Miyuki"], [])]
+        with patch.object(batches, "HONORIFICS", {"さん": "-san"}):
+            self.assertEqual(batches.problems({"id": "h", "jp": "みなさん、お疲れさん"}, "Good work, all.", terms), [])
+            self.assertEqual(batches.problems({"id": "h", "jp": "美由紀さん"}, "Miyuki", terms),
+                             ["honorific さん needs -san"])
+        # gloria-union-en: Avoid fired on lines without the term; a title row (海賊王様) still demanded -sama
+        terms = [(["ガングル"], ["Gangr"], ["Gang"]), (["海賊王"], ["Pirate King"], []), (["海賊王様"], ["Pirate King"], [])]
+        with patch.object(batches, "HONORIFICS", {"様": "-sama"}):
+            self.assertEqual(batches.problems({"id": "g", "jp": "盗賊団"}, "The gang", terms), [])
+            self.assertEqual(batches.problems({"id": "g", "jp": "ガングル"}, "Gang came", terms),
+                             ["glossary: ガングル -> Gangr", "glossary Avoid: Gang"])
+            self.assertEqual(batches.problems({"id": "k", "jp": "海賊王様"}, "Pirate King", terms), [])
+
     def test_help_exits_zero(self):
         r = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPTS.parent / "assets/batches.py"), "--help"],
                            capture_output=True, text=True, encoding="utf-8")
@@ -223,6 +250,11 @@ class LintOnRealLines(unittest.TestCase):
             self.assertFalse([p for p in self.check(jp, en) if p.startswith("stub")], en)
         self.assertTrue([p for p in self.check("ホントはさみしがりの\\nふりょうショウネン。", "a lonely delinquent\\nboy")
                          if p.startswith("stub")])
+
+    def test_space_padding_to_force_a_wrap_is_caught(self):  # beet: "a ... mo / nster" in a 38-wide box
+        self.assertTrue([p for p in self.check("つよいモンスターのツメ", "A claw from a     strong monster")
+                         if p.startswith("run of spaces")])
+        self.assertEqual(self.check("なまえ　　レベル", "Name    Level"), [])  # the JP aligns with blanks too
 
     def test_ordinal_after_variable_is_caught(self):
         self.assertTrue([p for p in self.check("第[var 0000]回", "the [var 0000]th Rostia Hero Contest")

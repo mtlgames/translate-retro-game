@@ -110,8 +110,13 @@ def main():
     ap.add_argument("--runs-for")
     a = ap.parse_args()
     if a.runs_for:
-        print(*runs_for(a.logdir, a.strings, set(a.runs_for.split(",")), a.mask), sep="\n")
-        return 0
+        runs = runs_for(a.logdir, a.strings, set(a.runs_for.split(",")), a.mask)
+        print(*runs, sep="\n")
+        if not runs:  # guardian: silent for a string whose key changed since its run
+            print("no run shows these ids. If their text or address changed since, copy the build's strings.tsv into "
+                  "each run dir after its pass (old runs then map by id), or re-run the scene that shows them.",
+                  file=sys.stderr)
+        return 0 if runs else 1
     return report(a.logdir, a.strings, a.waive, a.mask)
 
 

@@ -19,7 +19,7 @@ memstick across runs instead (play.py gives each session its own).
 Hardware: headless ignores ppsspp.ini; every run gets --appendconfig=assets/ppsspp-hw.ini (Japanese PSP-1000, circle OK,
 no fast memory) unless --emu-arg passes its own --appendconfig.
 Exit: 0 ok, 2 driver/emulator error, 3 smoke failed (flat final frame), 124 timeout."""
-import argparse, base64, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import argparse, atexit, base64, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HW_INI = os.path.join(HERE, '..', 'assets', 'ppsspp-hw.ini')   # a Japanese PSP-1000, not headless's test defaults
@@ -58,7 +58,9 @@ class WS:
             if op == 10: continue
             data += p
             if h[0] & 128: break
-        return json.loads(data.decode('utf-8', errors='replace'))
+        # bytes first: game repos swap psp.json for a shim whose loads() takes bytes (gloria-union-en tools/debug/gu.py)
+        try: return json.loads(data)
+        except UnicodeDecodeError: return json.loads(data.decode('utf-8', errors='replace'))   # a Shift-JIS printf log
 
     def _send(self, op, p):
         m = os.urandom(4); ln = len(p)
@@ -163,14 +165,18 @@ class Run:
         cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        atexit.register(self.close)   # a probe script that never calls close() left it running, holding the ISO
         self.ws = None; t0 = time.time()
-        while time.time() - t0 < 30 and self.p.poll() is None:
-            try: self.ws = WS(self.port, timeout=30); break
-            except OSError: time.sleep(0.2)
-        if not self.ws: raise RuntimeError(f'debugger port never opened (see {self.log.name})')
-        if not self.ws.call('game.status')['game']: raise RuntimeError('game did not start')
-        if state: self.ws.call('game.state.load', path=os.path.abspath(state), wait=True)
-        self.base = self.ws.call('cpu.status')['us']   # frame 0: a loaded state carries its own clock
+        try:   # a failed start (missing state, port) must not leave the emulator running and holding the ISO
+            while time.time() - t0 < 30 and self.p.poll() is None:
+                try: self.ws = WS(self.port, timeout=30); break
+                except OSError: time.sleep(0.2)
+            if not self.ws: raise RuntimeError(f'debugger port never opened (see {self.log.name})')
+            if not self.ws.call('game.status')['game']: raise RuntimeError('game did not start')
+            if state: self.ws.call('game.state.load', path=os.path.abspath(state), wait=True)
+            self.base = self.ws.call('cpu.status')['us']   # frame 0: a loaded state carries its own clock
+        except BaseException:
+            self.close(); raise
         self.keys = None
 
     def frame(self): return round((self.ws.call('cpu.status')['us'] - self.base) / FRAME_US)

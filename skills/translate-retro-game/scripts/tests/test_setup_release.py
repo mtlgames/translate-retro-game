@@ -18,6 +18,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 SKILL = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import doctor
+import qa_gate
 import setup_repo
 
 AGENTS = """# Game
@@ -113,10 +114,13 @@ class SetupDoctor(Base):
         (self.repo / "tools/build_names.py").write_text("# game-specific: no skill script of this name\n")
         ok, msg = doctor.copies(self.repo)
         self.assertFalse(ok)
-        self.assertIn("bps.py", msg)
+        self.assertIn("re-copy bps.py", msg)  # guardian: the build's own copies were told "call $SKILL instead"
+        self.assertNotIn("call the others", msg)
         self.assertNotIn("build_names", msg)
-        (self.repo / "tools/bps.py").write_bytes((SKILL / "scripts/bps.py").read_bytes())
-        self.assertTrue(doctor.copies(self.repo)[0])
+        (self.repo / "tools/bps.py").write_bytes((SKILL / "scripts/bps.py").read_bytes().replace(b"\n", b"\r\n"))
+        self.assertTrue(doctor.copies(self.repo)[0])  # an autocrlf checkout of a current copy
+        (self.repo / "tools/emu.py").write_text("# QA tools are called through $SKILL, not copied\n")
+        self.assertIn("call the others as $SKILL/scripts/<name>", doctor.copies(self.repo)[1])
 
     def test_doctor_reads_template_sha1_and_runs_smoke_in_sh(self):
         quiet(setup_repo.setup, self.repo, rom="rom/game.sfc")
@@ -179,6 +183,10 @@ class Release(Base):
             self.assertIn(f"SHA-1 {sha}", z.read("README.md").decode())
         self.assertIn("already exist", self.release("--version", "1.0", "--skip-tour")[0])
         self.assertIsNone(self.release("--version", "1.0", "--skip-tour", "--force")[0])
+        (self.repo / "README.md").write_text("# Real Game v{VERSION}\nSHA-1 {BASE_SHA1}\n")  # gloria: shipped raw
+        self.assertIn("README.md has {BASE_SHA1}", self.release("--version", "1.1", "--skip-tour")[0])
+        (self.repo / "README.md").write_text("# Real Game\nxdelta3 -d -s base.nds @PATCH@ out.nds\n")  # yggdra's style
+        self.assertIn("README.md has @PATCH@", self.release("--version", "1.2", "--skip-tour")[0])
 
     def test_gates_stop_the_chain(self):
         (self.repo / "docs").mkdir()
@@ -214,6 +222,36 @@ class Release(Base):
         (self.repo / "work/qa/manifest.tsv").write_text("")
         (self.repo / "work/qa/manifest.tsv.build").write_text("ad06ffa4\ttour12.sfc\n")
         self.assertIn("names tour12.sfc, not build/game_en.sfc", self.release("--version", "1.0")[0])
+
+    def test_story_parts_are_regenerated_before_the_gate(self):  # gloria: script edits after the parts went unreviewed
+        story = self.repo / "work/qa/story"
+        (story / "chapters").mkdir(parents=True)
+        (story / "verdicts").mkdir()
+        (story / "chapters/01.txt").write_text("old English\n")
+        quiet(qa_gate.main, ["init", str(story / "manifest.tsv"), str(story / "chapters"), "--glob", "*.txt"])
+        (story / "verdicts/a.tsv").write_text("01\tok\tread\n")
+        (self.repo / "tools/batches.py").write_text(  # stands in for `batches.py chapters` after a script edit
+            "open('work/qa/story/chapters/01.txt', 'w').write('new English\\n')\n")
+        self.assertIn("qa_gate.py check fails on work", self.release("--version", "1.0")[0])
+
+    def test_two_discs_get_a_patch_each(self):  # guardian: 2-disc PS1, one config per disc had no place
+        data = {n: os.urandom(4096) for n in (1, 2)}
+        for n in (1, 2):
+            (self.repo / f"rom/d{n}.sfc").write_bytes(data[n])
+        (self.repo / "rom.sha1").write_text("".join(f"{hashlib.sha1(data[n]).hexdigest()}  rom/d{n}.sfc\n" for n in (1, 2)))
+        self.rel.ORIGINAL, self.rel.BUILT = ["rom/d1.sfc", "rom/d2.sfc"], ["build/d1.sfc", "build/d2.sfc"]
+        self.rel.STEPS["build"] = [sys.executable, "-c", "import shutil\nfor n in (1, 2): shutil.copy(f'rom/d{n}.sfc', "
+                                   "f'build/d{n}.sfc'); open(f'build/d{n}.sfc', 'ab').write(b'EN')"]
+        (self.repo / "README.md").write_text("Apply to:\n{BASE}\n")
+        rc, out = self.release("--version", "1.0", "--skip-tour")
+        self.assertIsNone(rc, out)
+        with zipfile.ZipFile(self.repo / "release/Game_EN_v1.0.zip") as z:
+            self.assertEqual(sorted(z.namelist()), ["Game_EN_v1.0_Disc1.bps", "Game_EN_v1.0_Disc2.bps", "README.md"])
+            self.assertIn("d2.sfc: 4,096 bytes", z.read("README.md").decode())
+        self.assertIn("already exist", self.release("--version", "1.0", "--skip-tour")[0])
+        self.rel.BUILT = ["build/d1.cue", "build/d2.sfc"]
+        with self.assertRaisesRegex(SystemExit, "never the .cue"):
+            self.rel.images()
 
     def test_retired_manifest_is_ignored(self):
         (self.repo / "work/qa/p1").mkdir(parents=True)

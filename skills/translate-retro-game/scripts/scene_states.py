@@ -1,6 +1,6 @@
 """Regenerate the savestate library from the scene list, each state proven by a RAM flag; boot-check edited saves.
 
-    python scenes.py regen SCENES.tsv --rom BUILT --warp tools/debug/warp.lua --out work/states [--jobs N]
+    python scene_states.py regen SCENES.tsv --rom BUILT --warp tools/debug/warp.lua --out work/states [--jobs N]
                      [--frames 1800] [--var GOD=1].. [--sav-cases "work/saves/stress_*.srm" [--sav-route STR]
                      [--sav-flag ADDR=VAL]]
 
@@ -16,8 +16,8 @@ and fails on a blank final frame, or with --sav-flag when that field flag isn't 
 corrupted" message never reaches the field). Run dirs and proof shots: OUT/_sav/<save name>/final.png.
 Exit 1 listing every miss. Paths may be Git Bash style (/c/...).
 """
-import argparse, glob, os, shutil, subprocess, sys
-from concurrent.futures import ThreadPoolExecutor
+import argparse, glob, os, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -26,14 +26,24 @@ import emu, play  # noqa: E402
 
 def emu_run(rom, out, *args):
     """One emu.py process per run, so --jobs runs in parallel. Returns (exit code, its output)."""
-    r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(HERE, "emu.py"), rom, "--out", out, *args],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for _ in range(3):
+        r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(HERE, "emu.py"), rom, "--out", out, *args],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != emu.DLL_INIT_FAILED:  # python itself failed to start under load: prints nothing
+            break
+        time.sleep(10)
     return r.returncode, r.stdout + r.stderr
 
 
 def pool(fn, items, jobs):
+    """fn's results in item order; each prints as it lands, so one hung run doesn't hide the finished ones."""
     with ThreadPoolExecutor(max(1, jobs)) as ex:
-        return list(ex.map(fn, items))
+        futs = {ex.submit(fn, x): i for i, x in enumerate(items)}
+        res = [None] * len(items)
+        for n, f in enumerate(as_completed(futs), 1):
+            res[futs[f]] = f.result()
+            print(f"[{n}/{len(items)}] {res[futs[f]] or 'ok'}", flush=True)
+        return res
 
 
 def flag(s):

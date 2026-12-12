@@ -24,6 +24,13 @@ function L.fail(msg)
 end
 -- Errors inside event listeners only reach the log: wrap every callback so errors exit 2.
 function L.safe(fn) return function(...) local ok, e = pcall(fn, ...); if not ok then L.fail(e) end end end
+-- A game exception pauses PCSX-Redux with no UI: vsync stops and the run would end in a silent timeout. Breakpoint
+-- hits pause too, so under --debugger only a pause flagged as an exception fails the run.
+PAUSED = PCSX.Events.createEventListener("ExecutionFlow::Pause", function(ev)
+  if not quitting and (not DEBUGGER or (ev and ev.exception)) then
+    L.fail(string.format("emulator paused at frame %d, pc %08X (a game exception?)", L.frame, PCSX.getRegisters().pc % 2^32))
+  end
+end)
 -- Breakpoints need the debugger and the interpreter: emu.py --debugger. Keep the returned objects alive. The
 -- invoker resumes the emulator (a hit pauses it) and returns true to keep the breakpoint: false removes it after
 -- one hit (tested: a hook on 0x80000080 fired once in 400 frames with false, 1102 times with true).
@@ -46,7 +53,8 @@ local function outpath(p) return (p:match("^%a:") or p:match("^/")) and p or OUT
 function L.write_file(path, data) local f = Support.File.open(outpath(path), "TRUNCATE"); f:write(data); f:close() end
 -- <prefix>.vram.bin: GPU VRAM, 1 MB = 1024x512 16-bit pixels; CLUTs (palettes) live inside it. PS1 has no OAM.
 -- A relative prefix lands in --out.
-function L.dump_ppu(prefix) L.write_file((prefix or "ppu") .. ".vram.bin", PCSX.GPU.getVRAM()) end
+-- getVRAM() is 2 MB on nightly 32338 (2nd MB 0xFF filler): keep the real 1 MB
+function L.dump_ppu(prefix) L.write_file((prefix or "ppu") .. ".vram.bin", tostring(PCSX.GPU.getVRAM()):sub(1, 0x100000)) end
 function L.dump_ram(path) L.write_file(path, require("ffi").string(PCSX.getMemPtr(), 0x200000)) end -- 2 MB main RAM
 
 local B = PCSX.CONSTS.PAD.BUTTON
@@ -82,6 +90,8 @@ end
 
 local frameFns = {}
 function L.on_frame(fn) frameFns[#frameFns + 1] = fn end
+local stopNow = false
+function L.stop() stopNow = true end  -- end the run normally (final shot, STATE_OUT) at this frame, route left unplayed
 
 local shotset = {}
 for _, f in ipairs(SHOTS or {}) do shotset[f] = true end
@@ -101,7 +111,8 @@ VSYNC = PCSX.Events.createEventListener("GPU::Vsync", L.safe(function()
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then L.save_state(string.format("%ss%06d.sstate", OUT, n)) end
   for _, fn in ipairs(frameFns) do fn(n) end
-  if FRAMES and n >= FRAMES or (not FRAMES and L.route_done()) then
+  if quitting then return end
+  if stopNow or FRAMES and n >= FRAMES or (not FRAMES and L.route_done()) then
     L.shot("final.png")
     L.log("final frame " .. n)
     if STATE_OUT then L.save_state(STATE_OUT) end

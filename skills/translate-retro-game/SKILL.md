@@ -11,13 +11,13 @@ The goal is an English patch the user can playtest without acting as your QA loo
 - plugin install: `~/.claude/plugins/marketplaces/retro-translation/skills/translate-retro-game` (the marketplace clone, kept current by auto-update). Never the `plugins/cache/<hash>/` path this file may have loaded from: each update adds a new hash and deletes old ones.
 - any other install: the skill folder's absolute path.
 
-Repo scripts read it from `tools/skill.py` (`from skill import SKILL`; `python tools/skill.py` prints it; env `TRANSLATE_SKILL` overrides it), never a literal path per script. Copy what the build and check import (`tbl.py`, `bps.py`, `romdiff.py`, `batches.py`, `release.py`) into `tools/`, so a clone builds and its pre-commit check runs without the skill; call the QA tools (`emu.py`, `play.py`, `qa_gate.py`, `jp_left.py`, `scenes.py`) through `SKILL`.
+Repo scripts read it from `tools/skill.py` (`from skill import SKILL`; `python tools/skill.py` prints it; env `TRANSLATE_SKILL` overrides it), never a literal path per script. Copy what the build and check import (`tbl.py`, `bps.py`, `romdiff.py`, `ndsrom.py`, `batches.py`, `release.py`) into `tools/`, so a clone builds and its pre-commit check runs without the skill; call the QA tools (`emu.py`, `play.py`, `qa_gate.py`, `jp_left.py`, `scene_states.py`) through `SKILL`, with `sys.path.append`: `insert(0, ...)` lets a skill script shadow a repo module of the same name. Never name a repo helper after a stdlib module (`tools/bisect.py` broke `random` for its folder).
 
 ## Ground rules (every phase)
 
 - **Edit source files with your file-edit tool** (Edit/Write, apply_patch). Heredocs, `sed -i` and Python `.replace()` scripts turn `\n`, `\x00`, `\uXXXX` into real newlines, NULs and raw characters, and `sed -i` strips CRLF. The Claude Code guard blocks these; other agents must just not do it. A throwaway analysis script: write it to a temp file with the same tool and run it.
-- **`python -X utf8`** for anything that prints Japanese. `-I` ignores `PYTHONUTF8`. On Windows, `python3` may be the Microsoft Store alias: use whichever interpreter `--version` confirms. From Git Bash, give Python `C:/...` paths (`cygpath -m`); only `emu.py`, `scenes.py` and `freeze.py` convert `/c/...` themselves.
-- **TSV edits keep empty columns.** Rewrite small TSVs whole or through a TSV writer, and assert each row's column count.
+- **`python -X utf8`** for anything that prints Japanese. `-I` ignores `PYTHONUTF8`. On Windows, `python3` may be the Microsoft Store alias: use whichever interpreter `--version` confirms. From Git Bash, give Python `C:/...` paths (`cygpath -m`); only `emu.py`, `scene_states.py` and `freeze.py` convert `/c/...` themselves.
+- **TSV edits keep empty columns.** Rewrite small TSVs whole or through a TSV writer, and assert each row's column count. Split on tabs: `csv`'s default quoting eats a `"` that opens a field.
 - **Read long files in parts** (offset/limit). Output-trimming plugins (Claude Code's context-mode) return a stub for a whole-file Read above ~4 KB, for subagents too. Say so in every dispatch.
 - **Exit codes gate.** Run tests (and `emu.py`) on their own and read the result before committing: `pytest | tail && git commit` commits on failure. The guard blocks that pattern.
 - **Boot it yourself before the user plays it:** every build you hand over passes `emu.py --smoke`.
@@ -69,7 +69,7 @@ Each phase ends on a checkable condition. Do them in order: skipping the identit
 | # | Phase | Done when | Read |
 |---|---|---|---|
 | 1 | **Research and recon**: earlier patches, docs, header, compression, text encoding, pointer tables, control codes, graphics text | `docs/re/` records encoding, pointer format, text ranges and free space; the graphics-text survey lists every tile-drawn Japanese element | `references/pipeline.md` §Recon, `references/graphics.md` §Survey, platform file |
-| 2 | **Debug tool**: reach any scene, menu or ending from a cold boot (warp by scene id, story flags, god mode, leftover debug menu, save editor) | `scenes.py regen tools/debug/scenes.tsv ...` exits 0: every scene reached from a cold boot with a state and proof shot, no user save, no playthrough; edited saves pass `--sav-cases` | `references/emulator-qa.md` §Debug tool |
+| 2 | **Debug tool**: reach any scene, menu or ending from a cold boot (warp by scene id, story flags, god mode, leftover debug menu, save editor) | `scene_states.py regen tools/debug/scenes.tsv ...` exits 0: every scene reached from a cold boot with a state and proof shot, no user save, no playthrough; edited saves pass `--sav-cases` | `references/emulator-qa.md` §Debug tool |
 | 3 | **Identity build**: unpack then repack with no edits | rebuilt ROM or disc is byte-identical to the original, as a test | `references/pipeline.md` §Identity |
 | 4 | **Extract** to the repo's text format | roundtrip test (`encode(decode())` gives the original bytes) and text ranges fully covered | `references/pipeline.md` §Extract, `scripts/tbl.py` |
 | 5 | **Engine spike and marker build**: font/VWF decision, every line replaced by `[id] marker text` | marker ROM boots, every box shows its id, non-text "strings" excluded, every text group has a box measured in-game with a shot: `boxes.py` exits 0 (the width gate) | `references/pipeline.md` §Marker, platform file |
@@ -89,7 +89,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `setup_repo.py`, `doctor.py` | Step 0 wiring and its done-when check |
 | `fetch_emu.py` | Emulator, assembler, patcher or BIOS for this OS/CPU into `tools/<name>/` (writes `SOURCE.txt`) |
 | `emu.py` | Headless boot, scripted input, shots, sheets, saves, states, Lua hooks (Mesen .sfc/.gba, DeSmuME .nds, PCSX-Redux .cue, PPSSPP .iso: no Lua); `--smoke`, `--selfcheck` |
-| `scenes.py regen` + `assets/warp.lua.template` | Debug-tool warps: regenerate every scene state with a proof shot, fail on any miss; test edited saves |
+| `scene_states.py regen` + `assets/warp.lua.template` | Debug-tool warps: regenerate every scene state with a proof shot, fail on any miss; test edited saves |
 | `freeze.py` | States that freeze or go black on a short route |
 | `play.py` | Turn-by-turn play from the last savestate, one shot per call: the playtester's controller (`assets/playtester-brief.md`) |
 | `record.py` / `replay.py` | PS1: record a human playthrough, replay it headless on any build |
@@ -106,7 +106,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
 | `iso9660.py`, `cpk.py`, `gim.py`, `sfo.py`, `showgim.py`, `typeset.py`, `jpscan.py` | PSP / disc image work (`references/platform-psp.md`) |
-| `bps.py`, `romdiff.py`, `tbl.py` | Patch + re-apply check, SNES checksum; writes outside allowed ranges; table codec (copy into `tools/`) |
+| `bps.py`, `romdiff.py`, `tbl.py`, `ndsrom.py` | Patch + re-apply check, SNES checksum; writes outside allowed ranges; table codec; byte-exact ndspy save (copy into `tools/`) |
 | `assets/batches.py`, `assets/release.py` | Copy into `tools/`: translation batches and text lint; release chain |
 | `hooks/pre-commit`, `hooks/guard_bash.py` | The guardrails from Step 0 |
 

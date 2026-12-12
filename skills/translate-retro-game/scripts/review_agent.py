@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 AGENTS = ("claude", "codex", "opencode")
 
@@ -62,7 +63,11 @@ def main():
         prompt += "\n\nImages to read:\n" + "\n".join(a.image)
     exe = shutil.which(cmd[0]) or sys.exit(f"{cmd[0]} not on PATH")
     a.out.unlink(missing_ok=True)
-    r = subprocess.run([exe, *cmd[1:]], input=prompt.encode("utf-8"), stdout=subprocess.PIPE)
+    for _ in range(3):  # 0xC0000142: failed to start beside many parallel processes (Windows), prints nothing
+        r = subprocess.run([exe, *cmd[1:]], input=prompt.encode("utf-8"), stdout=subprocess.PIPE)
+        if r.returncode != 0xC0000142:
+            break
+        time.sleep(10)
     if cmd[0] != "codex":
         out = r.stdout.decode("utf-8", "replace")
         a.out.write_text(opencode_text(out) if cmd[0] == "opencode" else out, encoding="utf-8")

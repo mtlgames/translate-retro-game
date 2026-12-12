@@ -1,5 +1,5 @@
 """CRI CPK archive reader/rebuilder (header, TOC and ETOC are patched in place, file data is re-laid out).
-usage: cpk.py list CPK | cpk.py info CPK | cpk.py rebuild CPK OUT NAME=FILE [NAME=FILE ...]   (NAME = file name inside the CPK, or DIR/NAME as `list` prints it)
+usage: cpk.py list CPK | cpk.py info CPK | cpk.py rebuild CPK OUT NAME=FILE [NAME=FILE ...]   (NAME = file name inside the CPK, or DIR/NAME as `list` prints it; an ITOC-only CPK has no names: NAME = the file's ID)
 Library: open_cpk(path) -> (info, [Entry]);  rebuild(cpk_path, {name: bytes}) -> bytes"""
 import argparse, struct
 from collections import namedtuple
@@ -57,13 +57,58 @@ def parse(h, f):
     """-> info Utf, toc Utf|None, entries"""
     info = Utf(h, 16); r = info.rows[0]
     toc = None; ents = []
-    if r['TocOffset']:
+    if r.get('TocOffset'):
         f.seek(r['TocOffset']); tb = f.read(r['TocSize']); assert tb[:4] == b'TOC '
         toc = Utf(tb, 16)
         content = min(x for x in (r['ContentOffset'], r['TocOffset']) if x)  # FileOffset is relative to the lower of the two
         for t in toc.rows:
             ents.append(Entry(t['DirName'], t['FileName'], content + t['FileOffset'], t['ExtractSize'], t['FileSize'], t.get('ID')))
+    elif r.get('ItocOffset'):   # ITOC only (no names): NAME = the ID; files in ID order, each at the next Align boundary
+        f.seek(r['ItocOffset']); ib = f.read(r['ItocSize']); u = Utf(ib, 16).rows[0]
+        rows = sorted((t for k in ('DataL', 'DataH') if u[k] and u[k][2] for t in Utf(ib, u[k][1]).rows),
+                      key=lambda t: t['ID'])
+        pos = r['ContentOffset']
+        for t in rows:
+            ents.append(Entry('', str(t['ID']), pos, t['ExtractSize'], t['FileSize'], t['ID']))
+            pos += -(-t['FileSize'] // r['Align']) * r['Align']
     return info, toc, ents
+
+def _subtable(old, rows):
+    """ITOC DataL/DataH @UTF table `old` with new row bytes: strings kept, sizes updated, padded to 8 as CRI writes it."""
+    rows_off = struct.unpack_from('>I', old, 8)[0]; rowlen = struct.unpack_from('>H', old, 26)[0]
+    strs = old[8 + struct.unpack_from('>I', old, 12)[0]:].rstrip(b'\0') + b'\0'
+    out = bytearray(old[:8 + rows_off] + rows + strs); out += bytes(-len(out) % 8)
+    struct.pack_into('>IIII', out, 4, len(out) - 8, rows_off, rows_off + len(rows), len(out) - 8)
+    struct.pack_into('>I', out, 28, len(rows) // rowlen)
+    return bytes(out)
+
+def rebuild_itoc(f, info, ents, repl):
+    """ITOC-only CPK: replaced files are stored plain (the game read former CRILAYLA files plain), IDs keep their order
+    and Align, a size over 0xFFFF moves its row to DataH. Ported from gloria-union-en tools/itoc.py pack()."""
+    r = info.rows[0]; base, align = r['ItocOffset'], r['Align']
+    f.seek(0); head = bytearray(f.read(r['ContentOffset'])); ib = bytes(head[base:base + r['ItocSize']])
+    u = Utf(ib, 16); row = u.rows[0]
+    rows = [(e.id, *((len(repl[e.name]),) * 2 if e.name in repl else (e.csize, e.size))) for e in ents]
+    low = [x for x in rows if max(x[1:]) < 0x10000]; high = [x for x in rows if max(x[1:]) >= 0x10000]
+    old_l, old_h = (ib[row[k][1]:row[k][1] + row[k][2]] for k in ('DataL', 'DataH'))
+    data_l = _subtable(old_l, b''.join(struct.pack('>HHH', *x) for x in low))
+    data_h = _subtable(old_h, b''.join(struct.pack('>HII', *x) for x in high))
+    data_off = struct.unpack_from('>I', ib, 32)[0]; size = data_off + len(data_l) + len(data_h)
+    outer = bytearray(ib[16:24 + data_off]); struct.pack_into('>I', outer, 4, size)
+    struct.pack_into('>IIIIII', outer, 8 + u.rows_off, len(low), len(high), 0, len(data_l), len(data_l), len(data_h))
+    itoc = ib[:8] + struct.pack('<I', size + 8) + ib[12:16] + bytes(outer) + data_l + data_h
+    if base + len(itoc) > r['ContentOffset']: raise ValueError('the new ITOC outgrew its gap before ContentOffset')
+    head[base:] = itoc + bytes(r['ContentOffset'] - base - len(itoc))
+    sizes = [x[1] for x in rows]; ends = sum(-(-n // align) * align for n in sizes)
+    for col, v in (('ItocSize', len(itoc)), ('ContentSize', ends), ('EnabledDataSize', sum(sizes)),
+                   ('EnabledPackedSize', sum(x[2] for x in rows))):   # the sums as CRI fills them (identity-tested)
+        info.set(head, 0, col, v)
+    out = bytearray(head)
+    for e in ents:
+        if e.name in repl: data = repl[e.name]
+        else: f.seek(e.off); data = f.read(e.csize)
+        out += data + bytes(0 if e is ents[-1] else -len(data) % align)
+    return bytes(out)
 
 def open_cpk(path):
     with open(path, 'rb') as f:
@@ -75,13 +120,16 @@ def rebuild(path, repl):
     size fields are rewritten, everything else (ACB/AWB/PMF data, GTOC, ETOC) is copied."""
     f = open(path, 'rb'); h = bytearray(f.read(0x800))
     info, toc, ents = parse(bytes(h), f)
-    r = info.rows[0]; assert 'ItocOffset' not in r or not r['ItocOffset'], 'ITOC-only CPK not supported'
+    r = info.rows[0]
+    unknown = set(repl) - {e.name for e in ents} - {f'{e.dir}/{e.name}' for e in ents if e.dir}
+    if unknown: raise ValueError(f'not in the CPK: {", ".join(sorted(unknown))}')
+    if not toc:
+        if not ents: raise ValueError('no TOC or ITOC entries: not a CPK this tool can rebuild')
+        with f: return rebuild_itoc(f, info, ents, repl)
     f.seek(r['TocOffset']); tb = bytearray(f.read(r['TocSize']))
     content = min(r['ContentOffset'], r['TocOffset'])
     order = sorted(range(len(ents)), key=lambda i: ents[i].off)
     keys = lambda e: (e.name, f'{e.dir}/{e.name}' if e.dir else e.name)   # NAME, or DIR/NAME as `list` prints it
-    unknown = set(repl) - {k for e in ents for k in keys(e)}
-    if unknown: raise ValueError(f'not in the CPK: {", ".join(sorted(unknown))}')
     out = bytearray(); newoff = {}; pos = r['ContentOffset'] - content   # relative to `content`
     newfiles = {}; replaced = set()
     for i in order:
@@ -122,7 +170,7 @@ if __name__ == '__main__':
     if a.cmd == 'info':
         for k, v in info.items(): print(k, v)
     elif a.cmd == 'list':
-        for e in ents: print(f'{e.off:10d} {e.csize:9d} {e.size:9d} {e.dir}/{e.name}')
+        for e in ents: print(f'{e.off:10d} {e.csize:9d} {e.size:9d} {e.dir + "/" if e.dir else ""}{e.name}')
     elif a.cmd == 'rebuild':
         repl = {r.split('=')[0]: open(r.split('=', 1)[1], 'rb').read() for r in a.repl}
         try: data = rebuild(a.cpk, repl)

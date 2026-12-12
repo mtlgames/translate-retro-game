@@ -42,7 +42,7 @@ Read only the section you are in.
    - list control codes with their argument counts. A wrong argument count desyncs everything after it.
    - **Confirm the font by hooking the draw call**, not by how glyphs look: games carry several fonts and tables. A table built by eye needs a cross-check against a decoded known string; after fixing it, regenerate every `jp` field from the ROM, diff the old and new `jp` per id, and re-queue every changed id that already has a translation: those were written from the wrong text.
    - Note the text orientation: vertical text, or a handheld game played sideways, changes the whole font and box plan.
-   - **Code = font cell, in no standard order** (no Shift-JIS anywhere, relative search finds nothing): look for a charset or name-entry table, then read zoomed cell sheets labelled with both code and proposed character, with script context. System-font matching is only a first guess and fails badly on bold, outlined or antialiased glyphs; cross-check the decoded script for look-alike swaps (大/太). Duplicate glyphs need noncanonical codes escaped to preserve `encode(decode())`.
+   - **Code = font cell, in no standard order** (no Shift-JIS anywhere, relative search finds nothing): look for a charset or name-entry table, then read zoomed cell sheets labelled with both code and proposed character, with script context. System-font matching is only a first guess and fails badly on bold, outlined or antialiased glyphs; cross-check the decoded script for look-alike swaps (大/太). Duplicate glyphs need noncanonical codes escaped to preserve `encode(decode())`. Render the symbol cells too: a cell labelled ♥ was a bold あ, which the leftover-Japanese check must count.
 5. **Pointers:** find the tables and the format (16-bit + bank, 24-bit, GBA `0x08000000|off`). Note which code reads them.
 6. **Graphics text:** survey tile-drawn Japanese (`references/graphics.md` §Survey).
 7. Record everything in `docs/re/*.md`, one file per subsystem, with an index line in AGENTS.md/CLAUDE.md. Mark each finding **verified** (with how: decoded known string, corrupt-and-boot, breakpoint on the draw path, roundtrip test) or **guess** (with why), and promote a guess before code depends on it.
@@ -54,9 +54,10 @@ Unpack → repack with no edits → compare bytes. Make this the first test in t
 
 ## Extract
 
-- Decode every string through the table codec (`scripts/tbl.py`). Unknown bytes become `[XX]` so they roundtrip.
+- Decode every string through the table codec (`scripts/tbl.py`). Unknown bytes become `[XX]` so they roundtrip. A game can store one kana two ways (1-byte hiragana in the scenario, Shift-JIS in the EXE; ー as `B0` or `815B`): `tbl.py` escapes the non-canonical form as `[XX]` (896 escapes in one game), so give each source its own table variant.
 - **Roundtrip test:** `encode(decode(bytes)) == bytes` for every string.
-- **Bytecode can jump inside text pools:** split at call/goto/jump-table targets, and inspect every pointer landing inside an extracted string before relocating it; delimiter splitting alone misses these entry points.
+- **Bytecode can jump inside text pools:** split at call/goto/jump-table targets, and inspect every pointer landing inside an extracted string before relocating it; delimiter splitting alone misses these entry points. A bytecode walker must reach every command table: count the extracted text bytes against the files' text-like runs before trusting it.
+- **A string the code skips with a fixed `strlen`/length** (an inline name after an opcode) keeps its byte length: pad or truncate it there, never relocate.
 - **Coverage test, run against the ORIGINAL ROM:** the text ranges are fully covered, with no unexplained gaps. A gap is usually text you missed, or data you are about to corrupt.
   - Dump every pointer target, including strings referenced from the EXE, arm9/overlays or code banks, not only the script banks.
   - An unknown control code must not end a string: decode it as `[XX]` and keep going, then check the next bytes still decode. Strings silently cut at the first unknown code left the rest Japanese.
@@ -104,7 +105,7 @@ Variants to cover:
 - menus, labels, item and skill names;
 - detail views opened from a list (a mail, a quest, an item or card description, a log entry): each is its own box.
 
-Measure the limit from pixels, not from the engine's cell count: in a zoomed shot, find the last column where a glyph still shows (one game's boxes showed one cell less than the width variable said). Test with a line that fills each box to the computed limit exactly.
+Measure the limit from pixels, not from the engine's cell count: in a zoomed shot, find the last column where a glyph still shows (one game's boxes showed one cell less than the width variable said). Test with a line that fills each box to the computed limit exactly, and long multi-page strings to the limit too (a bubble capped the bytes of the whole string, across pages). A box x measured once can follow the player: re-measure with the player moved.
 
 Then boot a **glyph torture line**: all printable ASCII plus double spaces, so missing glyphs and wrong widths show at once. When the marker build hangs, bisect by tables (half the lines marked, half original) until one entry is left; compare same-length and grown markers to separate buffer limits from relocation bugs.
 
@@ -113,8 +114,9 @@ Calibrate the fit lint on the original JP first (zero unexplained errors), inclu
 
 Never derive a limit from the Japanese length: guessed limits shipped overflow in three games. How to measure:
 - **List fields** (items, skills, names in a menu row): the budget is the x of the next thing drawn on the row (count, price, cost, a divider) minus the field's x, read off a shot showing the longest name.
-- **One string, several screens:** it takes the smallest budget among them (a name in the menu, the shop and the battle window).
-- **Windows the script opens or resizes** (an open-window opcode with a size argument): scan the script for those opcodes and give their lines per-entry limits. A 20-character box once got the default 30.
+- **One string, several screens:** it takes the smallest budget among them (a name in the menu, the shop and the battle window), rows too: a newline in a string some window draws on 1 row wrote past its cell array (garbage, then a crash). More lines than the original is an error even for an unmeasured window.
+- **No newline in the original** may mean per-item break tables (cell indices) or hand-placed cells wrap it: a `\n` then hides the rest; write the break table from the English.
+- **Windows the script opens or resizes** (an open-window opcode with a size argument): scan the script for those opcodes and give their lines per-entry limits. A 20-character box once got the default 30. Before ruling one too narrow, try the op's always-zero arguments: one turned on the game's screen-edge clamp.
 - **Scrolling and paged views** (encyclopedia, help, logs): scroll the longest marker to its last line. The scroll or page limit is often a separate table sized from the Japanese line counts; one article stopped scrolling before its end.
 - Tag each limit in the window data as measured (with the shot) or guess. A LONG line against a guessed limit means measure it, not abbreviate.
 
@@ -124,7 +126,7 @@ Never derive a limit from the Japanese length: guessed limits shipped overflow i
 
 Wire all of these into the one-command check (Step 0) so the pre-commit hook runs them.
 
-- **Text lint:** `tools/batches.py lint` (copied from `assets/batches.py`) checks control codes, encodability, glossary terms and Avoid spellings, ordinals after variables, honorifics, leading/trailing blanks, stub last lines (a multi-line paragraph ending on under ~6 characters), Japanese left in `en`, and non-empty `jp` with empty `en` unless `script/keep_jp.txt` lists the id with a reason. Per game, fill its ADAPTER: pixel width from the font's width table (`width()`), lines per page, and:
+- **Text lint:** `tools/batches.py lint` (copied from `assets/batches.py`) checks control codes, printf conversions (only where the JP has them: elsewhere an English `%` is text), encodability, glossary terms and Avoid spellings, ordinals after variables, honorifics, leading/trailing blanks, stub last lines (a multi-line paragraph ending on under ~6 characters), Japanese left in `en`, and non-empty `jp` with empty `en` unless `script/keep_jp.txt` lists the id with a reason. Per game, fill its ADAPTER: pixel width from the font's width table (`width()`), lines per page, and:
   - **row width counts what the engine adds at run time:** cursor-advance codes at their cell count, and each variable (a name, a number, a called sub-string) at its **longest** English value, from a table of variable widths. A row exactly as wide as the box, followed by an explicit newline, wraps twice: the engine wraps on its own at the edge, and the newline then skips a row. Fail it like an overflow. One ceremony line was 27 cells as typed, but the longest spirit name made it 28, so its next line drew over it.
 - **Box gate:** `scripts/boxes.py` over the exported text and `docs/boxes.tsv` (§Width gate): every group measured, every English line under its box's budget, no undetected self-wrapping box. A fix for one column (a special case, a per-column limit) means re-running it over every group, not closing the bug at that column.
 - **Blind spot:** the checks above skip entries marked data. A script with odd-sized opcode arguments flips its text to odd offsets, dumps as garbage, and gets marked data: one game shipped its level-up talk in Japanese this way. `jp_left.py` over the whole text regions (both byte phases), with an honest known list (§Leftover Japanese), catches it.
@@ -151,6 +153,7 @@ Wire all of these into the one-command check (Step 0) so the pre-commit hook run
   - text side: `batches.py lint`;
   - ROM side: `scripts/jp_left.py`. Best: `--slots FILE` listing every pointer slot your insert step writes, so only text a pointer reaches is reported (on one game 185 `--gba-ptrs` hits became 0 real ones); `--known FILE` lists intended-Japanese offsets to skip. On GBA without a slot list, run `--gba-ptrs` **without** `--orig`. Relocation leaves the old Japanese unreferenced, and broken pointers can land mid-line in it; `--orig` hides that case, because the bytes the pointer lands on differ from what was at that offset originally. Add `--halfwidth` for debug and system text, then triage, since it is noisier. With a one-byte-per-character table, `--tbl` over a whole ROM is all noise (any byte decodes): check only what a pointer, or the code that sets the text pointer, reaches;
   - runtime side: `drawlog.lua` + `jp_left.py --log` (`emulator-qa.md` §Hooks).
+  - Text pre-rendered per string (built bytes are that string's own cell numbers): no byte scan applies to the build. Walk each slot's string and compare the cells it draws with the font's kana cells.
   - **A known-runs list (`--known`) needs a reason per run, never per location.** Never whitelist a run because it sits inside an extracted region, a translated block or a table. A run inside an extracted entry counts as known only when that entry has English and the old bytes are shown to be unreachable: relocated, with every caller repointed. A run inside an untranslated, data or keep-listed entry fails, unless the keep list names that exact entry. Regenerating the list must never accept new runs wholesale: print new runs, and add each one only after reading it (a baseline labelled by region once buried live level-up text).
   - A text-side check alone once passed with 3 Japanese lines still reachable behind a pointer table.
   - Run `jp_left.py` on the marker build too (phase 5), not only at release: what it finds there is text the extractor missed, found before translation instead of after.
@@ -163,10 +166,10 @@ Check for these before handing a build over:
 - A menu froze when a description hit the wrap column.
 - The VWF buffer was wiped by a window clear or map scroll, giving a black bar.
 - A second copy of a string sat glued to a data table and showed garbage like "zb". **Search all copies of a string.**
-- Text overflowed a fixed load buffer and showed garbage like "j)". Enforce buffer sizes in the build.
+- Text overflowed a fixed load buffer and showed garbage like "j)". Enforce buffer sizes in the build, including `sprintf` targets: an English `%s` argument longer than the Japanese overran a stack buffer and crashed.
 - Names stored in save files showed the old names on old saves. Fix on load.
 - Timed cutscenes cleared the page before English (2× the glyphs) finished typing. Measure display time per page, then halve the waits or speed up typing.
-- Greedy wrap left one-word widows. Use balanced wrap.
+- Greedy wrap left one-word widows (or a word alone on an extra page) in ~40% of one game's sheets. Use balanced wrap: the narrowest width that keeps the row count (binary search). Settle it before the first tour: a wrap change re-tours everything.
 - A fix applied to only one of two duplicate justify routines ("Sa ve").
 - A moved string kept one stale pointer: strings can have several (MIPS `lui`/`addiu` pairs, ARM literal pools, a second table). Find all before relocating.
 - A player-entered or renamed name broke after save → reload. Test the round trip for any name the game saves.

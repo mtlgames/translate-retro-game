@@ -28,6 +28,39 @@ spec.loader.exec_module(batches)
 
 
 class Gotchas(unittest.TestCase):
+    def test_compare_fits_a_play_step_shot_to_an_emu_frame(self):
+        # yggdra: play.py --route replay vs the step shot came out 256 px beside 514 px, crops misaligned
+        import sheet
+        img = (2, 2, 3, [bytes([1] * 3 + [2] * 3), bytes([3] * 3 + [4] * 3)])
+        with tempfile.TemporaryDirectory() as d:
+            sheet.sheet([sheet.zoom(img, 2)], 1, os.path.join(d, "0001.png"))  # as play.py writes a step
+            step = sheet.read_png(os.path.join(d, "0001.png"))
+        self.assertEqual(sheet.fit(step, 2, 2)[3], img[3])
+        self.assertEqual(sheet.fit(img, 4, 4)[:2], (4, 4))
+
+    def test_known_run_survives_skipping_a_code_argument(self):
+        # yggdra: once {col:1}'s argument byte was skipped, the known noise run at 6E31 started at 6E32 and failed the gate
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "t.tbl").write_text("FC={col:1}\n10=ね\n11=こ\n12=が\n13=す\n14=き\n15=だ\nFF={end}\n", encoding="utf-8")
+            Path(d, "t.bin").write_bytes(bytes([0xFF, 0xFC, 0x14, 0x10, 0x11, 0x12, 0x13, 0x15, 0xFF]))
+            Path(d, "t.known").write_text("2 noise, as the old scan started it\n", encoding="utf-8")
+            r = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPTS / "jp_left.py"), "t.bin", "--tbl", "t.tbl",
+                                "--known", "t.known"], cwd=d, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_verdict_order_survives_a_copy(self):
+        # yggdra: cp -r of work/qa reset the verdict mtimes; 4 later "fixed" lines lost to older "issue" lines
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            v = Path(d, "verdicts"); v.mkdir()
+            Path(v, "s1.tsv").write_text("x\tissue\tclipped\n", encoding="utf-8"); os.utime(v / "s1.tsv", (100, 100))
+            Path(v, "a_fix.tsv").write_text("x\tfixed\tok now\n", encoding="utf-8"); os.utime(v / "a_fix.tsv", (200, 200))
+            self.assertEqual(qa_gate.read_verdicts(str(v))["x"][0], "fixed")
+            c = Path(d, "copy"); shutil.copytree(v, c)
+            os.utime(c / "s1.tsv", (300, 300))  # the copy's order: issue now looks newest
+            self.assertEqual(qa_gate.read_verdicts(str(c))["x"][:2], ("fixed", "ok now"))
+            self.assertEqual(qa_gate.read_verdicts(str(c))["x"][3], 200)
+
     def test_new_manifest_rejects_old_verdict_and_preserves_unchanged_time(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -43,6 +76,20 @@ class Gotchas(unittest.TestCase):
             with patch.object(qa_gate.time, "time", return_value=200):
                 qa_gate.init(man, [d], "*.png")
             self.assertEqual(qa_gate.read_manifest(man)["sheet"][2], 100)
+
+    def test_qa_gate_init_into_a_new_folder(self):
+        # gloria-union-en: init work/qa/<new>/manifest.tsv died in git_root (WinError 267: cwd did not exist yet)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sheet.png").write_bytes(b"pixels")
+            man = Path(d, "new", "manifest.tsv")
+            with patch("builtins.print"):
+                qa_gate.main(["init", str(man), d, "--glob", "*.png"])
+            self.assertIn("sheet", qa_gate.read_manifest(str(man)))
+            # a rerun with fewer pages deleted sheet.png: its entry stayed NO VERDICT forever
+            (Path(d) / "sheet.png").unlink()
+            with patch("builtins.print"):
+                qa_gate.main(["init", str(man), d, "--glob", "*.png"])
+            self.assertNotIn("sheet", qa_gate.read_manifest(str(man)))
 
     def test_palette_before_image_does_not_leak_between_pictures(self):
         def block(kind, payload):
@@ -61,14 +108,46 @@ class Gotchas(unittest.TestCase):
             images = gim.parse(raw)
             self.assertEqual([i.pal[1] for i in images], [16, 32])
 
+    def test_psp_rerun_clears_the_old_runs_shots(self):
+        # gloria-union-en: a shorter PSP rerun into the same --out put the old run's later frames on its --sheet
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("f003600.png", "sheet_2.png", "final.png"):
+                Path(d, n).write_bytes(b"old")
+            with patch.object(emu, "is_psp", return_value=True), patch.object(psp, "main"):
+                emu.main(["game.iso", "--out", d, "--frames", "60"])
+            self.assertEqual(sorted(os.listdir(d)), [])
+
     def test_websocket_close_and_non_utf8_log(self):
         ws = psp.WS.__new__(psp.WS)
         payload = b'{"event":"log","text":"\x82\xa0"}'
         ws.buf = bytes([0x81, len(payload)]) + payload
         self.assertEqual(ws.recv()["event"], "log")
+        class BytesShim:   # gloria-union-en gu.py's psp.json replacement calls data.decode(): a str broke every warp
+            dumps = staticmethod(json.dumps)
+            loads = staticmethod(lambda data: json.loads(data.decode("utf-8", "replace")))
+        ws.buf = bytes([0x81, 15]) + b'{"event":"ok"}'.ljust(15)
+        with patch.object(psp, "json", BytesShim):
+            self.assertEqual(ws.recv()["event"], "ok")
         ws.buf = b"\x88\x00"
         with self.assertRaises(EOFError):
             ws.recv()
+
+    def test_psp_failed_start_kills_the_emulator(self):
+        # gloria-union-en: a missing --state left PPSSPPHeadless running and holding the ISO (run was still None)
+        class FakeWS:
+            def __init__(self, *a, **k): pass
+            def call(self, ev, **k):
+                if ev == "game.state.load": raise RuntimeError("LoadStateDoesntExist")
+                return {"game": True, "us": 0}
+        with tempfile.TemporaryDirectory() as d, patch.object(psp, "WS", FakeWS), \
+                patch.object(psp.subprocess, "Popen") as popen, patch.object(psp.atexit, "register") as at_exit:
+            popen.return_value.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "LoadStateDoesntExist"):
+                psp.Run("emu.exe", "game.iso", d, state="missing.ppst")
+            popen.return_value.kill.assert_called_once()
+            run = psp.Run("emu.exe", "game.iso", d)   # a probe that never calls close(): killed at interpreter exit
+            at_exit.assert_called_with(run.close)
+            run.close()
 
     def test_fetch_uses_explicit_ca_bundle_and_reports_certificate_failure(self):
         import ssl
@@ -89,7 +168,8 @@ class Gotchas(unittest.TestCase):
             exe = source / "Mesen.exe"
             exe.write_bytes(b"fixture")
             config = source / "settings.json"
-            config.write_text('{"Preferences":{"SaveDataFolder":"shared"}}')
+            config.write_text('{"Preferences":{"SaveDataFolder":"shared"},"Snes":{"RamPowerOnState":"Random",'
+                              '"DisableFrameSkipping":false},"Debug":{"ScriptWindow":{"ScriptTimeout":1}}}')  # GUI-saved
             private, saves = emu.mesen_run(str(exe), str(out))
             Path(saves, "game.sav").write_bytes(b"old run")
             # the first runtime's cleanup failed (a parallel run had Mesen open: Windows locks every link to it)
@@ -102,6 +182,7 @@ class Gotchas(unittest.TestCase):
             self.assertEqual(cfg["Preferences"]["SaveDataFolder"], saves2)
             self.assertEqual(cfg["Snes"]["RamPowerOnState"], "AllZeros")  # random WRAM made one route diverge per run
             self.assertTrue(cfg["Snes"]["DisableFrameSkipping"] and cfg["Gba"]["DisableFrameSkipping"])  # skipped frames made shots repeat a stale frame
+            self.assertGreater(cfg["Debug"]["ScriptWindow"]["ScriptTimeout"], 1)  # Hachiemon: 1 s killed tour scenes
             self.assertEqual(Path(private).read_bytes(), b"fixture")
             # Each kept runtime holds a hard link to Mesen.exe; NTFS stops at 1024, then every run is a full copy
             Path(saves2, "game.srm").write_bytes(b"sram")
@@ -110,6 +191,20 @@ class Gotchas(unittest.TestCase):
             self.assertEqual((out / "game.srm").read_bytes(), b"sram")
             self.assertFalse(Path(saves2).exists())  # one saves-* folder was left per run
             self.assertEqual(exe.read_bytes(), b"fixture")
+
+    def test_mesen_scripts_still_find_files_beside_the_mesen_folder(self):
+        # Hachiemon's warp.lua: dofile("../debug/scenes.lua") broke when runs moved into OUT/_mesen
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d, "tools/mesen/Mesen.exe")
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"fixture")
+            Path(d, "game.sfc").write_bytes(bytes(1024))
+            with patch.object(emu.subprocess, "Popen", side_effect=RuntimeError("no emulator")), \
+                    self.assertRaises(RuntimeError):
+                emu.main([f"{d}/game.sfc", "--out", f"{d}/out", "--emu", str(exe), "--frames", "1"])
+            lua = Path(d, "out/_run.lua").read_text(encoding="utf-8")
+            self.assertIn(f'MESEN_HOME = "{exe.parent.as_posix()}/"', lua)
+            self.assertIn("if MESEN_HOME then", lua)  # mesen_lib maps relative dofile/io paths onto it
 
     def test_batches_unique_keys_partial_merge_and_wrapped_terms(self):
         with tempfile.TemporaryDirectory() as d:
@@ -142,6 +237,22 @@ class Gotchas(unittest.TestCase):
             a.write_bytes(orig); b.write_bytes(new)
             result = subprocess.run([sys.executable, str(SCRIPTS / "romdiff.py"), str(a), str(b), "0-FFFF"], capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nds_retail_layout_rebuilds_identical(self):
+        ndspy_rom = __import__("pytest").importorskip("ndspy.rom")
+        from ndspy import _common
+        import ndsrom
+        r = ndspy_rom.NintendoDSRom(); r.files = [b"abc", b"x" * 5]
+        o = bytearray(r.save())  # retail layout: last file ends unaligned, 0x80 = that end, no signature, 0xFF pad
+        end = struct.unpack_from("<I", o, struct.unpack_from("<I", o, 0x48)[0] + 12)[0]
+        del o[end:]; struct.pack_into("<I", o, 0x80, end); o[0x1000:0x1004] = bytes(4)
+        struct.pack_into("<H", o, 0x15E, _common.crc16(o[:0x15E])); o = bytes(o + b"\xff" * (0x100000 - len(o)))
+        rom = ndspy_rom.NintendoDSRom(o)
+        self.assertEqual(ndsrom.save(rom, o), o)
+        rom.files[1] = b"y" * 9
+        new = ndsrom.save(rom, o)
+        self.assertEqual(struct.unpack_from("<I", new, 0x80)[0], end + 4)  # used size follows the edit
+        self.assertEqual(ndspy_rom.NintendoDSRom(new).files[1], b"y" * 9)
 
     def test_iso_no_args_prints_usage(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / "iso9660.py")], capture_output=True)
@@ -221,10 +332,62 @@ class Gotchas(unittest.TestCase):
             args = SimpleNamespace(state_in=None, rom="game.cue", route=None, route_str=None,
                                    frames=1, emu="pcsx-redux.exe", state_every=0, out=d, state_out=None,
                                    shots=None, shot_every=0, mash=0, mash_key=None, debugger=False)
-            for name in ("SHOTS", "OUT", "ROOT", "FRAMES", "ROUTE", "L", "VSYNC"):
+            for name in ("SHOTS", "OUT", "ROOT", "FRAMES", "ROUTE", "L", "VSYNC", "PAUSED"):
                 args.var = [name + "={}"]
-                with self.assertRaisesRegex(SystemExit, "non-driver global"):
+                # guardian passed --var ROUTE=...: the message names the way out
+                with self.assertRaisesRegex(SystemExit, f"driver global: rename .*W{name}.*--route"):
                     emu.run(args)
+
+    def test_stall_watchdog_and_start_failure_retry(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "old.png").write_bytes(b"")
+            os.utime(Path(d, "old.png"), (0, 0))
+            p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE, text=True)
+            t0 = time.time()
+            with self.assertRaises(subprocess.TimeoutExpired):  # hung: nothing new in --out
+                emu.wait(p, 60, d, stall=1)
+            p.kill(); p.communicate()
+            self.assertLess(time.time() - t0, 10)
+        import scene_states
+        runs = [emu.DLL_INIT_FAILED, 0]
+        fake = lambda *a, **k: subprocess.CompletedProcess(a, runs.pop(0), "ok", "")
+        with patch.object(scene_states.subprocess, "run", fake), patch.object(scene_states.time, "sleep"):
+            self.assertEqual(scene_states.emu_run("g.nds", "o")[0], 0)  # tokyo-majin: 91/96 warps lost to 0xC0000142
+
+    def test_pcsx_runs_get_a_private_card(self):  # guardian: parallel runs without --sav raced on the exe's card
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "emu").mkdir()
+            Path(d, "emu/memcard1.mcd").write_bytes(b"MC" + bytes(126))
+            args = SimpleNamespace(state_in=None, rom="game.cue", route=None, route_str=None, frames=1,
+                                   emu=os.path.join(d, "emu/pcsx-redux.exe"), state_every=0, out=os.path.join(d, "o"),
+                                   state_out=None, shots=None, shot_every=0, mash=0, mash_key=None, debugger=False,
+                                   script=None, var=None, bios=None, sav=None, show=False)
+            with self.assertRaises(OSError):  # no emulator: stops at the launch
+                emu.run(args)
+            self.assertEqual(Path(d, "o/memcard1.mcd").read_bytes()[:2], b"MC")
+
+    def test_bad_var_compiles_and_fails_at_run_time(self):
+        # tokyo-majin: --var POKES=0x10=237 (unquoted) in the raw head broke the whole chunk: no ERRFILE, idle to timeout
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            args = SimpleNamespace(state_in=None, rom="game.cue", route=None, route_str=None, frames=1,
+                                   emu=os.path.join(d, "pcsx-redux.exe"), state_every=0, out=d, state_out=None,
+                                   shots=None, shot_every=0, mash=0, mash_key=None, debugger=False, script=None,
+                                   var=["POKES=0x10=237", 'OK="a]]b"'], bios=None, sav=None, show=False)
+            with self.assertRaises(OSError):  # no emulator: the run stops after writing the Lua
+                emu.run(args)
+            src = Path(d, "_run.lua").read_text(encoding="utf-8")
+        self.assertNotIn("\nPOKES = 0x10=237", src)
+        self.assertIn("=--var POKES", src)
+        if os.environ.get("LUA51_DLL"):
+            import ctypes
+            lua = ctypes.CDLL(os.environ["LUA51_DLL"])
+            lua.luaL_newstate.restype = ctypes.c_void_p
+            lua.luaL_loadstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            state = lua.luaL_newstate()
+            self.assertEqual(lua.luaL_loadstring(state, src.encode()), 0, "the chunk compiles; L.safe reports the var")
 
     @unittest.skipUnless(os.environ.get("LUA51_DLL"), "set LUA51_DLL to run Lua callback fixtures")
     def test_lua_callbacks(self):
@@ -244,12 +407,25 @@ local file = {write=noop, flush=noop, close=noop}
 io.open = function() return file end
 os.exit = function(code) error("unexpected exit " .. code) end
 '''
+        pcsx = '''
+written, listeners = {}, {}
+Support = {File={open=function(p) return {write=function(_, d) written[p] = (written[p] or "") .. d end,
+                                          close=noop, writeMoveSlice=noop} end}}
+PCSX = {settings={spu={}}, CONSTS={PAD={BUTTON={}}}, SIO0={slots={{pads={{}}}}},
+  Events={createEventListener=function(name, f) listeners[name] = f; return {} end},
+  addBreakpoint=function(a, k, w, n, f) bpfn = f; return {} end, resumeEmulator=noop, quit=function(c) quitcode = c end,
+  getRegisters=function() return {pc=0x80012345, GPR={n={a2=0x80100010}}} end,
+  getMemPtr=function() return {[0x100010]=0x82, [0x100011]=0xA0, [0x100012]=0} end,
+  GPU={getVRAM=function() return setmetatable({}, {__tostring=function() return string.rep("\\0", 0x200000) end}) end,
+       takeScreenShot=function() return {width=1, height=1, bpp=16, data="xx"} end}}
+'''
         cases = [
             ("desmume_lib.lua", '''
 gui = {}; joypad = {}; stylus = {}
 emu = {registerbefore=function(f) before=f end, registerafter=function(f) after=f end, speedmode=noop}
 registered = 0
-memory = {registerexec=function(a, f) registered=registered+1; callback=f end}
+memory = {registerexec=function(a, f) registered=registered+1; callback=f end,
+  registerread=function(a, n, f) readcb=f end, readbyte=function(a) depth=(depth or 0)+1; assert(depth < 50, "re-fired"); readcb(a, 1); return 0 end}
 ''', '''
 local hits = 0
 L.on_exec(100, function() hits=hits+1 end)
@@ -261,18 +437,43 @@ emu.redraw = function() order = order .. "r" end
 gui.gdscreenshot = function() order = order .. "s"; return "" end
 L.shot("x.png")
 assert(order == "rs", "redraw before every shot, or early shots are stale grey frames: " .. order)
+os.exit = function(c) exitcode, exitframe = c, exitframe or L.frame end
+L.on_frame(function(n) if n == 2 then L.stop() end end)
+after(); after(); after()
+assert(exitcode == 0 and exitframe == 2, "L.stop ends the run at its frame")  -- guardian had no way to drop a route
+local reads = 0
+L.on_read(0x100, 0x1FF, function(a) reads = reads + 1; memory.readbyte(a) end)
+readcb(0x100, 1)
+assert(reads == 1, "memory.readbyte inside an on_read callback must not re-enter it (tokyo-majin stack overflow)")
 '''),
-            ("pcsx_lib.lua", '''
-Support = {File={open=function() return file end}}
-PCSX = {settings={spu={}}, CONSTS={PAD={BUTTON={}}}, SIO0={slots={{pads={{}}}}},
-  Events={createEventListener=function() return {} end},
-  addBreakpoint=function() return {} end, resumeEmulator=noop}
-''', '''
+            ("pcsx_lib.lua", pcsx, '''
 assert(not pcall(function() L.on_exec(100, function() end) end))
 DEBUGGER = true
 assert(pcall(function() L.on_exec(100, function() end) end))
 L.frame = 1
 assert(not pcall(function() L.on_exec(100, function() end) end))
+'''),
+            ("pcsx_lib.lua", pcsx, '''
+L.dump_ppu("v")
+assert(#written["v.vram.bin"] == 0x100000, "VRAM dump is the 1 MB VRAM, not getVRAM's 2 MB")
+L.on_frame(function(n) if n == 3 then L.stop() end end)
+for i = 1, 5 do listeners["GPU::Vsync"]() end
+assert(quitcode == 0 and L.frame == 3 and written["final.psx"], "L.stop ends the run at its frame")
+'''),
+            ("pcsx_lib.lua", pcsx, '''
+DEBUGGER = true
+listeners["ExecutionFlow::Pause"]({exception=false})  -- a breakpoint hit
+assert(quitcode == nil)
+DEBUGGER = false
+listeners["ExecutionFlow::Pause"]({exception=false})  -- guardian: a game exception paused it, run hit timeout
+assert(quitcode == 2 and written["errors"]:find("pc 80012345"), "a pause fails the run, naming the pc")
+'''),
+            ("pcsx_lib.lua", pcsx, '''
+SYSTEM, DEBUGGER, DRAW_PC, PTR = "psx", true, 0x80043A64, "a2"
+''' + (SCRIPTS / "lua/probes/drawlog.lua").read_text(encoding="utf-8") + '''
+for _ = 1, 2 do bpfn() end
+L.finish(0)
+assert(written["log.txt"]:find("TEXT 80100010 f0 82A0\\n", 1, true), "drawlog runs on PCSX (LuaJIT)")
 ''')]
         for name, prelude, assertions in cases:
             state = lua.luaL_newstate()

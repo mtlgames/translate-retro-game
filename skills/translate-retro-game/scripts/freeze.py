@@ -11,7 +11,7 @@ import argparse, glob, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import emu, play, scenes, sheet  # noqa: E402
+import emu, play, scene_states as scenes, sheet  # noqa: E402
 
 
 def check(a, state):

@@ -15,7 +15,7 @@ Binding for every translator and reviewer. Agents propose additions in reports; 
 - Punctuation map: 「」 -> "...", 『』 -> '...', ・・・ -> ..., ！？ -> !?, <more>.
 - <voice notes per character, or point to docs/style-reference.md>
 
-Tables below are enforced by `tools/batches.py check`. Separate alternate forms with `/` in JP, EN and Avoid.
+Tables below are enforced by `tools/batches.py check`. Separate alternate forms with `/` in JP, EN and Avoid (Avoid also takes commas).
 
 ## Characters
 | JP | EN | max | notes | Avoid |

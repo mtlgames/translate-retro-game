@@ -1,7 +1,8 @@
 # PS1 notes
 
 - **Disc rebuild:**
-  - `dumpsxiso -x tree -s layout.xml disc.cue`, patch files in `tree/`, then `mkpsxiso -y -o build/game.bin -c build/game.cue layout.xml` from the repo root (the XML's paths resolve from its own folder; without `-o`/`-c` the image lands in the working directory as `mkpsxiso.bin`). `iso9660.py` is for 2048-byte PSP images and refuses a raw .bin.
+  - `dumpsxiso -x tree -s layout.xml disc.cue`, patch files in `tree/`, then `mkpsxiso -y -o build/game.bin -c build/game.cue layout.xml` from the repo root (the XML's paths resolve from its own folder; without `-o`/`-c` the image lands in the working directory as `mkpsxiso.bin`). This rebuilt both Guardian Recall discs byte-identical (mkpsxiso 2.30). `iso9660.py` is for 2048-byte PSP images and refuses a raw .bin.
+  - Give `-x` a relative path: it is written verbatim into `layout.xml`, so with an absolute one a patched copy of the dump still packs the pristine tree and the identity test can't tell. Grep the built .bin for a marker string.
   - Editing raw Mode 2 Form 1 sectors also requires recomputing EDC/ECC; a correct payload alone is not a valid sector.
 - **Archives** (`*.DAT`) use a game-specific LZ; reimplement it and roundtrip-test it.
   - Fixed load buffers cap text size. Enforce them in the build, or overflow shows garbage in-game.
@@ -9,7 +10,8 @@
 - **EXE and overlays:** armips for hooks.
   - Patch strings in place where possible, never touch the tails of code overlays, and remap `lui`/`addiu` pairs when moving strings.
   - MIPS immediates sign-extend: `sltiu`/`addiu` with 0x8000-0xFFFF compare or add a negative number (`sltiu ...,0x8800` never matched; `addiu 0xb2f4` jumped to 0x8005b2f4 and hung boot). Use `ori` to build an unsigned low half, and `lui` + `addiu` with the high half rounded up when the low half is ≥ 0x8000.
-  - R3000 load delay: a load in a jump's delay slot isn't ready for the first instruction at the target. Check every load-then-use pair; PCSX-Redux's dynarec can hide these bugs, so run new asm with `--debugger` (interpreter) too.
+  - R3000 load delay: a load in a jump's delay slot isn't ready for the first instruction at the target. Check every load-then-use pair; PCSX-Redux can hide these bugs, so run new asm with `--debugger` (interpreter) too, and treat armips's "may not be available due to load delay" warnings as errors (a VWF looked right in PCSX and stored the old register on hardware).
+  - Free RAM for payloads: the game's malloc arena can cover "free" zeros at the heap top, and shrinking it or growing a malloc'd buffer surfaced unchecked mallocs (a 0 return let 2D packets or CD DMA overwrite the kernel: crash pc far from any text code). Prefer zero BSS gaps no `lui` pair in the EXE or any overlay reaches, and walk the heap on the original for its real peak.
   - Short string literals (`char buf[] = "..."`) compile to `lw`/`lh`/`lb` copies from `lui` or `$gp` + offset, not a strcpy call, so a pointer search misses them. Get `$gp` from the `lui`/`addiu $gp` pair at startup and search for `$gp`-relative loads.
   - armips `equ` is textual substitution: `-PADIDX` with `PADIDX equ A+B` becomes `-A+B`. Parenthesise every `equ` value.
   - Unit-test asm hooks (e.g. under unicorn) with exact-PC asserts: a test that accepted any fetch fault passed a hook that hung the game.
@@ -17,7 +19,8 @@
   - A raw Shift-JIS scan mostly hits TIM image pixels: skip TIM entries and require some kana in each match.
   - Early Sony first-party games draw with the BIOS kanji font (`Krom2RawAdd`, B0:51). Hooking that call to draw two letters per cell is the cheap way to English.
 - **Windows:** give translators the box's soft limit (e.g. 30 chars × 3 lines); a build that splits overflow into a second window breaks pacing.
-- **FMV subtitles (STR):** burn ASS subtitles with ffmpeg and re-insert with jPSXdec `-replaceframes`. For timing with faster-whisper, turn VAD **off**; with it on, lines went missing.
+- **FMV subtitles (STR):** burn ASS subtitles with ffmpeg and re-insert with jPSXdec `-replaceframes`. For timing with faster-whisper, turn VAD **off**; with it on, short shouts over music went missing (then drop the hallucinations it adds in silences, e.g. ご視聴ありがとうございました).
+  - Redrawing text inside STR frames with your own MDEC encoder: re-encode only the macroblocks the edit touches, and raise qscale until no AC level clips past ±511 (clipping shows as grey 8×8 blotches).
   - `dumpsxiso` can extract STR as 2336-byte sectors; ffmpeg's psxstr demuxer expects 2352. Check sector size and the replaced frame's sector budget before judging decoder failures.
   - Lay out subtitles in displayed proportions: a 640×240 movie stretched vertically needs a different canvas from a 320×480 still stretched horizontally. Verify against the in-game frame.
 - **Names stored in save files** need fixing on load, or old saves show old names.

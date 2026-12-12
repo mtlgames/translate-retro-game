@@ -1,4 +1,4 @@
-"""emu.py path/timeout/selfcheck helpers, play.py shot-pixel touches, scenes.py and freeze.py with a faked emu.py."""
+"""emu.py path/timeout/selfcheck helpers, play.py shot-pixel touches, scene_states.py and freeze.py with a faked emu.py."""
 import os
 import subprocess
 import sys
@@ -11,7 +11,7 @@ sys.path.insert(0, SCRIPTS)
 import emu  # noqa: E402
 import freeze  # noqa: E402
 import play  # noqa: E402
-import scenes  # noqa: E402
+import scene_states as scenes  # noqa: E402
 import sheet  # noqa: E402
 
 
@@ -70,14 +70,15 @@ class EmuTest(unittest.TestCase):
         for s in ("ltrigger", "memcard1.mcd", "--selfcheck", "t<x>,<y>"):
             self.assertIn(s, r.stdout)
 
-    def selfcheck(self, same, log_line, rc=0):
+    def selfcheck(self, same, log_line, rc=0, key=None, routes=None):
         def fake_run(b):
-            png(os.path.join(b.out, "final.png"), dot=None if same or "start" not in b.route_str else (255, 0, 0))
+            (routes if routes is not None else []).append(b.route_str)
+            png(os.path.join(b.out, "final.png"), dot=None if same or not b.out.endswith("start") else (255, 0, 0))
             with open(os.path.join(b.out, "log.txt"), "w") as f:
                 f.write(log_line)
             return rc
         with tempfile.TemporaryDirectory() as d, patch.object(emu, "run", fake_run):
-            a = emu.argparse.Namespace(rom="g.sfc", out=d, frames=None, script=None)
+            a = emu.argparse.Namespace(rom="g.sfc", out=d, frames=None, script=None, mash_key=key)
             return emu.selfcheck(a)
 
     def test_selfcheck(self):
@@ -85,6 +86,9 @@ class EmuTest(unittest.TestCase):
         self.assertEqual(self.selfcheck(True, "SELFCHECK lua ok\n"), 1)   # Start changed nothing
         self.assertEqual(self.selfcheck(False, ""), 1)                     # probe never logged
         self.assertEqual(self.selfcheck(False, "SELFCHECK lua ok\n", rc=3), 1)
+        routes = []  # guardian (PS1): the boot card prompt ignores Start, takes circle
+        self.assertEqual(self.selfcheck(False, "SELFCHECK lua ok\n", key="circle", routes=routes), 0)
+        self.assertEqual(routes[1], "900 -;6 circle;240 -")
 
 
 class PlayTest(unittest.TestCase):
