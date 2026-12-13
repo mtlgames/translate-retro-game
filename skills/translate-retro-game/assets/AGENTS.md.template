@@ -19,4 +19,4 @@ Skill: translate-retro-game; `python tools/skill.py` prints its folder. Read its
 - <project-specific gotchas: buffer limits, duplicate text sites, cold-boot needs, emulator file locks>
 
 ## Status
-`docs/status.md`: done, next, open bugs. Update it at the end of every session.
+`docs/status.md`: done, next, open bugs. `docs/status.json`: each phase's check and whether it passed (rules inside); flip `passes` only after its check exits 0. Update both at the end of every session.

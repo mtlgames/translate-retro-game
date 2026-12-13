@@ -23,7 +23,7 @@ Repo scripts read it from `tools/skill.py` (`from skill import SKILL`; `python t
 - **Boot it yourself before the user plays it:** every build you hand over passes `emu.py --smoke`.
 - **Cold boot after code, font or graphics changes.** Savestates carry the old code and VRAM, so they hide both fixes and bugs.
 - **Close your emulator before building** (some keep the image locked). Stop your own run by the PID `emu.py` prints: other agents' emulators may share the machine.
-- **Fresh context at every phase end.** A long thread is re-read on every call. When a phase meets its done-when (or context passes ~150k), update `docs/status.md`, commit, and tell the user to run `/clear` (a new session elsewhere); you can't clear your own context. A **dispatched worker** does the same at ~150k, then hands back with what's left (Orca: `worker_done --outcome failed`, body starting `context limit, resume from docs/status.md`). Read only the screenshot for the bug in hand; send sets of sheets to read-only subagents in chunks. In a pre-approved single-session run, don't stop: keep `status.md` current so any reset resumes cleanly (the `SessionStart` hook points the next turn at it).
+- **Fresh context at every phase end.** A long thread is re-read on every call. When a phase meets its done-when (or context passes ~150k), update `docs/status.md` and `docs/status.json`, commit, and tell the user to run `/clear` (a new session elsewhere); you can't clear your own context. A **dispatched worker** does the same at ~150k, then hands back with what's left (Orca: `worker_done --outcome failed`, body starting `context limit, resume from docs/status.md`). Read only the screenshot for the bug in hand; send sets of sheets to read-only subagents in chunks. In a pre-approved single-session run, don't stop: keep `status.md` current so any reset resumes cleanly (the `SessionStart` hook points the next turn at it).
 - **Promote any helper you use twice** into the repo's `tools/` and commit it. Temp dirs die with the session.
 - **Freeze tools while translator agents run.** Editing the wrap code mid-run broke three agents.
 - **Wait on long runs by notification.** Start tours and agent batches as background tasks and act on the completion notice, not a sleep-and-poll loop or a fallback wakeup.
@@ -65,6 +65,8 @@ Ask once per project, with your harness's question tool (Claude Code: `AskUserQu
 ## Phases
 
 Each phase ends on a checkable condition. Do them in order: skipping the identity build or the marker build is how the hard bugs got in.
+
+Track them in `docs/status.json` (the template has it; else copy `$SKILL/assets/status.json`; its `_rules` say how). When you start a phase, set its `check` to the exact command for this repo that exits 0 only when the done-when below holds. Flip `passes` to true only after running that check and seeing exit 0. Never flip one back, edit a passed check, or remove a phase. A decision only the user can make goes in `blocking`. Harnesses read this file, not `status.md`, and re-run the checks.
 
 | # | Phase | Done when | Read |
 |---|---|---|---|
@@ -115,7 +117,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 
 ## Ending a session
 
-Update `docs/status.md`: what's done, what's next, open bugs with savestate names. Add the user's rulings from this session to `docs/decisions.md`. Commit any helper you used twice. Agent memory is per-folder, so durable project knowledge goes in the repo.
+Update `docs/status.md`: what's done, what's next, open bugs with savestate names. Keep `docs/status.json` in step (passed checks, `blocking`). Add the user's rulings from this session to `docs/decisions.md`. Commit any helper you used twice. Agent memory is per-folder, so durable project knowledge goes in the repo.
 
 If you fixed or extended anything under `$SKILL`, tell the user in your final report, with the file and a one-line summary: the copy you edited is usually per-project, and unreported fixes stay stranded there.
 

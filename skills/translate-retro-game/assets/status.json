@@ -1,0 +1,66 @@
+{
+  "_rules": "Machine-readable progress; docs/status.md keeps the prose. When you start a phase, set its check to the exact command for this repo that exits 0 only when the phase's done-when (SKILL.md) holds; null only for a phase with no command (recon). Set passes to true only after running the check and seeing it exit 0. Never set passes back to false, edit a passed phase's check, or remove a phase. blocking: a decision only the owner can make, else empty. Harnesses read this file and re-run the checks.",
+  "blocking": "",
+  "phases": [
+    {
+      "phase": 0,
+      "name": "Setup",
+      "check": "python -X utf8 \"$SKILL/scripts/doctor.py\" . --guard --smoke \"<smoke command>\"",
+      "passes": false
+    },
+    {
+      "phase": 1,
+      "name": "Research and recon",
+      "check": null,
+      "passes": false
+    },
+    {
+      "phase": 2,
+      "name": "Debug tool",
+      "check": "python -X utf8 \"$SKILL/scripts/scene_states.py\" regen tools/debug/scenes.tsv <args>",
+      "passes": false
+    },
+    {
+      "phase": 3,
+      "name": "Identity build",
+      "check": "<identity test command>",
+      "passes": false
+    },
+    {
+      "phase": 4,
+      "name": "Extract",
+      "check": "<roundtrip test command>",
+      "passes": false
+    },
+    {
+      "phase": 5,
+      "name": "Engine spike and marker build",
+      "check": "python -X utf8 \"$SKILL/scripts/boxes.py\" <args>",
+      "passes": false
+    },
+    {
+      "phase": 6,
+      "name": "Translate",
+      "check": "python -X utf8 tools/batches.py check",
+      "passes": false
+    },
+    {
+      "phase": 7,
+      "name": "Insert, fit, check",
+      "check": "<one-command check>",
+      "passes": false
+    },
+    {
+      "phase": 8,
+      "name": "QA in the emulator",
+      "check": "python -X utf8 \"$SKILL/scripts/qa_gate.py\" check work/qa/manifest.tsv work/qa/verdicts",
+      "passes": false
+    },
+    {
+      "phase": 9,
+      "name": "Release",
+      "check": "python -X utf8 tools/release.py --version <X.Y>",
+      "passes": false
+    }
+  ]
+}
