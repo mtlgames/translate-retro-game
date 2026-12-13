@@ -227,6 +227,18 @@ class RecordReplayTest(unittest.TestCase):
 
 
 
+class EmuSlot(unittest.TestCase):
+    def test_full_slots_wait_until_one_is_closed(self):  # parallel runs filled RAM and starved the desktop
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"EMU_SLOTS": "1"}), \
+                patch.object(emu.tempfile, "gettempdir", return_value=d), \
+                patch.object(emu.time, "sleep", side_effect=TimeoutError):
+            held = emu.emu_slot()
+            with self.assertRaises(TimeoutError):  # reached sleep: no slot free
+                emu.emu_slot()
+            held.close()
+            emu.emu_slot().close()
+
+
 @unittest.skipUnless(os.name == "nt", "Windows job objects")
 class KilledCaller(unittest.TestCase):
     def test_emulator_dies_with_a_hard_killed_caller(self):  # gloria: a timed-out run left PPSSPPHeadless running

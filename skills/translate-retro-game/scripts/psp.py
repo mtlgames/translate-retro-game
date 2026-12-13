@@ -175,10 +175,12 @@ class Run:
         extra = [f'--appendconfig={os.path.abspath(x.split("=", 1)[1])}' if x.startswith('--appendconfig=') else x
                  for x in extra]
         cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
+        from emu import kill_with_us, emu_slot, LOW_PRIORITY  # kill_with_us: a killed caller (a tool timeout skips
+        self.slot = emu_slot()                                # atexit): gloria runs left PPSSPPHeadless up
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
-        self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | LOW_PRIORITY)
         atexit.register(self.close)   # a probe script that never calls close() left it running, holding the ISO
-        from emu import kill_with_us  # killed caller (a tool timeout skips atexit): gloria runs left PPSSPPHeadless up
         kill_with_us(self.p.pid)
         self.ws = None; t0 = time.time()
         try:   # a failed start (missing state, port) must not leave the emulator running and holding the ISO
@@ -239,7 +241,7 @@ class Run:
         self.ws.call('game.state.save', path=os.path.abspath(dest), wait=True)
 
     def close(self):
-        self.p.kill(); self.p.wait(); self.log.close()
+        self.p.kill(); self.p.wait(); self.log.close(); self.slot.close()
 
 def blank(png):
     """True when the screenshot is (nearly) one flat colour: a black or white screen that never rendered."""

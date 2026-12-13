@@ -31,6 +31,8 @@ Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, ot
 --timeout defaults to max(300, frames/50 + 60) s, frames from --frames or the route.
 Emulator lookup: --emu, then tools/**/<exe> in the current repo (each project keeps its own downloaded copy), then env
 MESEN / DESMUME / PCSX_REDUX / PPSSPP_HEADLESS.
+Emulators run at below-normal priority, at most env EMU_SLOTS at once machine-wide (default half the cores; emu.py,
+play.py, psp.py, scene_states.py share them): a run past the limit prints "waiting for a free emulator slot" and queues.
 Paths may be Git Bash style (/c/Users/...): they are read as C:/Users/... on Windows.
 --selfcheck (once per new emulator, before any edits): boots ROM twice to --frames (default 900), once pressing Start
 (or --mash-key) there, and exits 1 unless both pass --smoke, the Start run's final frame differs from the idle one (input reaches the
@@ -271,6 +273,38 @@ def kill_with_us(pid):
         k.CloseHandle(h)
 
 
+# Windows: emulators run uncapped, so at normal priority parallel runs starved the desktop (slow typing)
+LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+
+
+def emu_slot():
+    """Block until one of EMU_SLOTS machine-wide emulator slots (default half the cores) is free; returns the open
+    lock file: close it to free the slot. The OS frees it when the holder dies. Parallel playtesters, tours and
+    scene runs together filled RAM and CPU."""
+    n = int(os.environ.get("EMU_SLOTS") or max(1, (os.cpu_count() or 2) // 2))
+    d = os.path.join(tempfile.gettempdir(), "emu-slots")
+    os.makedirs(d, exist_ok=True)
+    said = False
+    while True:
+        for i in range(n):
+            f = open(os.path.join(d, f"slot{i}"), "a+b")
+            f.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return f
+            except OSError:
+                f.close()
+        if not said:
+            print(f"waiting for a free emulator slot ({n} in use; env EMU_SLOTS raises the limit)", flush=True)
+            said = True
+        time.sleep(1)
+
+
 def kill_tree(p):
     """A timeout kills only the child: also kill anything it started (PCSX-Redux's launcher leaves pcsx-redux.main)."""
     if os.name == "nt":
@@ -506,9 +540,10 @@ def run(a):
         if sav:
             cmd += ["-memcard1", sav]
         cwd = os.path.dirname(exe)  # -portable keeps settings and (without --sav) memory cards beside the exe
+    slot = emu_slot()  # before t0: time queued for a slot is not the emulator's --timeout
     t0 = time.time()
     stdout = ""
-    extra = {}
+    extra = {"creationflags": LOW_PRIORITY}
     if os.name == "nt" and not a.show:  # open the emulator window minimized without stealing focus (no popups)
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -532,6 +567,7 @@ def run(a):
                   file=sys.stderr, flush=True)
             time.sleep(10)
     finally:
+        slot.close()
         if mesen:
             mesen_cleanup(exe, sav, out)
         if restore:
