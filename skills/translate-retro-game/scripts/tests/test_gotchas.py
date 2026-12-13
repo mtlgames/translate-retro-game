@@ -314,6 +314,7 @@ class Gotchas(unittest.TestCase):
         claude = review_agent.command("claude:claude-opus-5-5:high", out, [])
         self.assertEqual(claude[-4:], ["--model", "claude-opus-5-5", "--effort", "high"])
         self.assertIn("dontAsk", claude)
+        self.assertIn('{"disableAllHooks": true}', claude)  # a context-mode hook blocked reviewers' sheet reads
         codex = review_agent.command("codex", out, ["a.png"])
         self.assertEqual(codex[2:4], ["-s", "read-only"])
         self.assertEqual(codex[-3:], ["-i", "a.png", "-"])  # prompt on stdin

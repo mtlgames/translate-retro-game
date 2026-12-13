@@ -26,6 +26,10 @@ An `issue` is any of:
 - garbage tiles, wrong or missing glyphs, a strike or stray pixels across letters;
 - broken line breaks: a word split mid-line, a page ending mid-sentence, a one-word last line;
 - an empty box where text belongs;
+- layout a player reported after release, every one passed by sheet reviewers: a cursor or icon covering a letter;
+  two choices joined on one line or under one cursor; a page whose first row is blank; text left over from the
+  previous entry or screen (a name plate or line end not erased); a credits or list line cut at a page edge;
+  Japanese pixels left beside English;
 - a list whose entries open a detail view (mail, quest, item or card description, log page) with no opened entry
   on the sheet: the tour never showed that box, so nobody has checked it (`issue`: "detail view not toured");
 - a name that differs from `glossary.md`.

@@ -1,6 +1,6 @@
 """Regenerate the savestate library from the scene list, each state proven by a RAM flag; boot-check edited saves.
 
-    python scene_states.py regen SCENES.tsv --rom BUILT --warp tools/debug/warp.lua --out work/states [--jobs N]
+    python scene_states.py regen SCENES.tsv --rom BUILT --warp tools/debug/warp.lua --out work/states [--jobs N] [--resume]
                      [--frames 1800] [--var GOD=1].. [--sav-cases "work/saves/stress_*.srm" [--sav-route STR]
                      [--sav-flag ADDR=VAL]]
 
@@ -88,6 +88,9 @@ def why(rc, text, out, want_flag=True):
 
 def regen(a, ext, row):
     name, addr, val, frames = row
+    done = os.path.join(a.out, f"{name}.{ext}")
+    if a.resume and os.path.exists(done) and os.path.getmtime(done) >= os.path.getmtime(a.rom):
+        return None  # made from this build by a run that was killed later
     out = os.path.join(a.out, "_run", name)
     state = os.path.join(out, f"{name}.{ext}")
     rc, text = emu_run(a.rom, out, "--script", a.warp, "--var", f"SCENE={emu.lua_value(name)}",
@@ -121,6 +124,8 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=1, help="parallel emu.py runs (stock DeSmuME: 1)")
     ap.add_argument("--frames", type=int, default=1800, help="frames per run for scenes without their own; the state is saved at the last one")
     ap.add_argument("--var", action="append", help="NAME=LUA passed to every run (GOD=1, NOENC=1, FAST=1)")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip scenes whose state in --out is newer than --rom (a killed run goes on where it died)")
     ap.add_argument("--sav-cases", help="glob of edited saves to boot-check")
     ap.add_argument("--sav-route", help="route that loads the save in game (title > Continue > slot)")
     ap.add_argument("--sav-flag", help="ADDR=VAL that holds once the loaded save reaches the field")

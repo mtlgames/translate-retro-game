@@ -22,6 +22,8 @@ init   adds every matching PNG under the dirs to the manifest, one "id<TAB>path<
 scope  prints the scenes to re-tour for the current build, with the reason: with a snapshot of the build a sheet
        ran on, a change only to text files makes stale only the scenes that showed a changed string; any other
        tracked file changed (code, font, tables, graphics) makes every sheet stale. Without one, every sheet.
+       A sheet with no verdict of its own passes as "carried" when its pixels (sha1) match a sheet that once got a
+       current ok/fixed (MANIFEST.ok keeps those hashes; --new-round clears it): re-tours redraw most screens unchanged.
 todo   lists the sheets with no current verdict, in chunks of --size: one chunk = one visual-QA subagent. Prints them,
        or with --out-dir writes one chunk_<round>_NNN.txt per chunk (id<TAB>path) and prints the file names. The count goes
        to stderr.
@@ -233,6 +235,8 @@ def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclu
     if new_round and os.path.isdir(vdir):
         dest = os.path.join(os.path.dirname(vdir), "archive", "verdicts-" + time.strftime("%Y%m%d-%H%M%S"))
         shutil.move(vdir, dest)
+        if os.path.exists(manifest + ".ok"):
+            shutil.move(manifest + ".ok", os.path.join(dest, "manifest.ok"))
         print(f"new round: old verdicts moved to {dest}")
     known = read_manifest(manifest)
     base, now = dirs[0], time.time()
@@ -294,17 +298,36 @@ def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclu
     return 0
 
 
+def passed_hashes(manifest, m, v, current):
+    """Sheet hashes that ever got a current ok/fixed, kept in MANIFEST.ok: the same pixels need no second look
+    (a re-tour that redraws an unchanged screen, a scene shot twice). Every project had built this by hand."""
+    path, ok = manifest + ".ok", set()
+    if os.path.exists(path):
+        ok = set(open(path, encoding="utf-8").read().split())
+    new = {m[i][1] for i in m if current(i) and v[i][0] in GOOD and m[i][1] not in ("", "missing")} - ok
+    if new:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(h + "\n" for h in sorted(new))
+    return ok | new
+
+
 def problems(manifest, vdir):
-    """manifest, ids with no current verdict, (id, verdict) not ok, ids whose sheet changed after init."""
+    """manifest, ids with no current verdict, (id, verdict) not ok, ids whose sheet changed after init, ids carried.
+    A sheet with no verdict of its own is carried (passes) when its pixels match a sheet that passed."""
     m, v = read_manifest(manifest), read_verdicts(vdir)
-    missing = [i for i in m if i not in v or v[i][3] < m[i][2]]
-    bad = [(i, v[i]) for i in m if i not in missing and v[i][0] not in GOOD]
+    current = lambda i: i in v and v[i][3] >= m[i][2]
+    ok = passed_hashes(manifest, m, v, current)
+    carried = [i for i in m if not current(i) and m[i][1] in ok]
+    missing = [i for i in m if not current(i) and i not in carried]
+    bad = [(i, v[i]) for i in m if current(i) and v[i][0] not in GOOD]
     moved = [i for i in m if m[i][1] and sha1(m[i][0]) != m[i][1]]
-    return m, missing, bad, moved
+    return m, missing, bad, moved, carried
 
 
 def todo(manifest, vdir, size, out_dir=None):
-    m, missing, _, moved = problems(manifest, vdir)
+    m, missing, _, moved, carried = problems(manifest, vdir)
+    if carried:
+        print(f"{len(carried)} sheets carried: same pixels as a sheet that passed", file=sys.stderr)
     chunks = [missing[k:k + size] for k in range(0, len(missing), size)]
     round_id = uuid.uuid4().hex[:12]
     if out_dir:
@@ -326,7 +349,7 @@ def todo(manifest, vdir, size, out_dir=None):
 
 
 def check(manifest, vdir, polish=None):
-    m, missing, bad, moved = problems(manifest, vdir)
+    m, missing, bad, moved, carried = problems(manifest, vdir)
     if not m:
         print("manifest empty: run init after the QA tour")
         return 1
@@ -347,7 +370,8 @@ def check(manifest, vdir, polish=None):
     stale = stale_sheets(manifest, m)
     for i, why in list(stale.items())[:50]:
         print(f"STALE       {i}  {why}")
-    print(f"{len(m)} sheets: {len(missing)} without a current verdict, {len(bad)} not ok, {len(moved)} changed since init, "
+    print(f"{len(m)} sheets: {len(missing)} without a current verdict ({len(carried)} more carried: same pixels as a "
+          f"sheet that passed), {len(bad)} not ok, {len(moved)} changed since init, "
           f"{len(stale)} stale" + (f", {len(open_)} polish lines unticked" if polish else ""))
     if stale:
         print(f"re-tour the scenes `qa_gate.py scope {manifest}` lists, then init --build; "
@@ -433,6 +457,19 @@ def _selftest():
         assert len(glob.glob(os.path.join(d, "chunks", "chunk_*.txt"))) == 2
         put(os.path.join(vd, "c001.tsv"), "s01/sheet\tok\t\n", time.time() + 30)
         assert check(man, vd) == 0
+        os.makedirs(os.path.join(tour, "s04"))  # a re-tour into a new dir: same pixels as s01 pass, a new screen doesn't
+        put(os.path.join(tour, "s04", "sheet.png"), b"b")
+        put(os.path.join(tour, "s05_sheet.png"), b"new screen")
+        init(man, [tour], "*sheet*.png")
+        _, missing, _, _, carried = problems(man, vd)
+        assert carried == ["s04/sheet"] and missing == ["s05_sheet"], (carried, missing)
+        put(os.path.join(vd, "c002.tsv"), "s04/sheet\tissue\tseen again: clipped\ns05_sheet\tok\t\n", time.time() + 40)
+        assert check(man, vd) == 1  # its own issue verdict wins over the carry
+        put(os.path.join(vd, "c003.tsv"), "s04/sheet\tok\t\n", time.time() + 50)
+        assert check(man, vd) == 0
+        for n in ("s04/sheet", "s05_sheet"):
+            os.remove(os.path.join(tour, n + ".png"))
+        init(man, [tour], "*sheet*.png")
         rom = os.path.join(d, "game.sfc")  # a rebuild with no new tour: every sheet unchanged, so only the hash tells
         put(rom, b"build 1")
         assert waive(man, "no build recorded") == 1

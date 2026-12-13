@@ -172,6 +172,21 @@ class ScenesTest(unittest.TestCase):
                              "--frames", "21000"])
             self.assertEqual(seen, {"title": "900", "ending": "21000"})
 
+    def test_resume_skips_scenes_made_from_this_build(self):  # 93 of 347 phase-8 sessions lost a run to memory/disk
+        with tempfile.TemporaryDirectory() as d:
+            tsv, rom, out = os.path.join(d, "s.tsv"), os.path.join(d, "g.sfc"), os.path.join(d, "o")
+            open(tsv, "w").write("a\t1=1\nb\t1=1\n")
+            open(rom, "wb").write(b"rom")
+            os.makedirs(out)
+            open(os.path.join(out, "a.mss"), "wb").write(b"MSS")  # written after the ROM by a killed run
+            ran = []
+            def run(r, o, *args):
+                ran.append(os.path.basename(o))
+                return self.fake(lambda n: (0, "SCENE_OK"))(r, o, *args)
+            with patch.object(scenes, "emu_run", run), patch("builtins.print"):
+                rc = scenes.main(["regen", tsv, "--rom", rom, "--warp", "w.lua", "--out", out, "--resume"])
+            self.assertEqual((rc, ran), (0, ["b"]))
+
     def test_bare_hex_as_in_re_notes(self):
         self.assertEqual(scenes.flag("7E1FF0=5A"), (0x7E1FF0, 0x5A))
         self.assertEqual(scenes.flag("0x7E0F12=0x03"), (0x7E0F12, 3))

@@ -24,7 +24,9 @@ AGENTS = ("claude", "codex", "opencode")
 def command(spec: str, out: Path, images: list) -> list:
     agent, model, effort = (spec.split(":", 2) + ["", ""])[:3]
     if agent == "claude":
-        return (["claude", "-p", "--permission-mode", "dontAsk", "--allowedTools", "Read", "Grep", "Glob"]
+        # no hooks: a context-mode Read hook blocked sheets over ~19 KB, and reviewers judged files they never saw
+        return (["claude", "-p", "--permission-mode", "dontAsk", "--settings", '{"disableAllHooks": true}',
+                 "--allowedTools", "Read", "Grep", "Glob"]
                 + (["--model", model] if model else []) + (["--effort", effort] if effort else []))
     if agent == "codex":
         return (["codex", "exec", "-s", "read-only", "--skip-git-repo-check", "-o", str(out)]

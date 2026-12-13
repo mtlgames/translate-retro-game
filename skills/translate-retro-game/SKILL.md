@@ -69,7 +69,7 @@ Each phase ends on a checkable condition. Do them in order: skipping the identit
 | # | Phase | Done when | Read |
 |---|---|---|---|
 | 1 | **Research and recon**: earlier patches, docs, header, compression, text encoding, pointer tables, control codes, graphics text | `docs/re/` records encoding, pointer format, text ranges and free space; the graphics-text survey lists every tile-drawn Japanese element | `references/pipeline.md` §Recon, `references/graphics.md` §Survey, platform file |
-| 2 | **Debug tool**: reach any scene, menu or ending from a cold boot (warp by scene id, story flags, god mode, leftover debug menu, save editor) | `scene_states.py regen tools/debug/scenes.tsv ...` exits 0: every scene reached from a cold boot with a state and proof shot, no user save, no playthrough; edited saves pass `--sav-cases` | `references/emulator-qa.md` §Debug tool |
+| 2 | **Debug tool**: reach any scene, menu or ending from a cold boot (warp by scene id, story flags, god mode, leftover debug menu, save editor) | `scene_states.py regen tools/debug/scenes.tsv ...` exits 0: every scene reached from a cold boot with a state and proof shot, no user save, no playthrough; edited saves pass `--sav-cases`; the string viewer shows any string id in the game's own box | `references/emulator-qa.md` §Debug tool |
 | 3 | **Identity build**: unpack then repack with no edits | rebuilt ROM or disc is byte-identical to the original, as a test | `references/pipeline.md` §Identity |
 | 4 | **Extract** to the repo's text format | roundtrip test (`encode(decode())` gives the original bytes) and text ranges fully covered | `references/pipeline.md` §Extract, `scripts/tbl.py` |
 | 5 | **Engine spike and marker build**: font/VWF decision, every line replaced by `[id] marker text` | marker ROM boots, every box shows its id, non-text "strings" excluded, every text group has a box measured in-game with a shot: `boxes.py` exits 0 (the width gate) | `references/pipeline.md` §Marker, platform file |
@@ -103,6 +103,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `textcover.py` | Strings no warp or tour reached (`emulator-qa.md` §Text coverage) |
 | `qa_gate.py` | Visual-QA and story-pass gate: manifest, reviewer chunks, verdicts, `scope` for re-tours, `--polish`. The guard blocks `gh release create` while it fails |
 | `review_agent.py` | One read-only review by the review agent when there are no subagents |
+| `vqa.py` | Visual-QA verdicts for `qa_gate.py` chunks through the review agent: batched, parallel, EN\|JP pairs. The controller reads verdicts, not sheets |
 | `jp_left.py` | Japanese left in the build (`--slots`, `--gba-ptrs`), or drawn at run time (`--log`) |
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
