@@ -42,6 +42,8 @@ A tour only sees what it visits, so also run a **static sweep**: `tiles.py sweep
 - **Slanted, outlined display fonts (Bangers) garble below ~18 px** once a 1 px outline closes the counters; use a plain bold sans (Liberation Sans Bold 14) for small bars and buttons. Compare candidates on the real art (`typeset` into the original), not on a flat colour.
 - **Every clear rect must cover the whole original glyph** (dakuten, tails, edges) and fill with the paper colour you name (a rect's commonest colour is the ink on heavy lettering): `rectcover.py ORIGINAL.png x,y,w,h..` reports how far text runs past each rect and the rect that covers it; run it on every row in the project check. Packed atlases flag neighbours touching the rect (a bracket, an end bar): look once and keep a waiver list with the reason.
 
+**When:** redraw in phase 6, beside the script batches, from the phase-1 survey, and re-import in phase 7, so emulator QA (phase 8) only checks them; redraws left to QA took 15% of its time across 25 past projects.
+
 **Done when** each row in `docs/re/graphics.md` is English in a cold-boot shot you have looked at zoomed in, or is marked "kept Japanese" with the user's agreement.
 
 ## Parallel redraws
