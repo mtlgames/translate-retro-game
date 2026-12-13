@@ -79,6 +79,8 @@ class SetupDoctor(Base):
         self.assertEqual(s["permissions"]["deny"], ["Bash(rm:*)", "WebFetch(domain:tcrf.net)"])
         guard = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertEqual(guard, f'python "{SKILL.as_posix()}/scripts/hooks/guard_bash.py"')
+        tsv = s["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(tsv, f'python "{SKILL.as_posix()}/scripts/hooks/tsv_cols.py"')
 
         # a check run without --check keeps the repo's CHECK
         quiet(setup_repo.setup, self.repo)

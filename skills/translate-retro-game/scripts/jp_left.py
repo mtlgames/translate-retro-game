@@ -20,6 +20,9 @@
 --range      limit to hex offset ranges (text banks); graphics and code produce false runs, so narrow it once
              you know where text lives. --ranges FILE reads one "lo-hi" per line (per-row slots from the build);
              adjacent and overlapping ranges merge.
+--kanji-runs also report kana-free runs. Without it a run needs ~1/4 kana, so names (castles, skills, places, items)
+             are skipped: run once with it and --min 2 (on every decompressed file too) before calling a scan clean.
+             Noisier: some hits are data that decodes to rare kanji.
 --halfwidth  (with --sjis) also count half-width katakana bytes A6-DF (ｸﾚｽ): debug menus, names, system text.
              Noisier, because single bytes in that range are common in data.
 --gba-ptrs   keep only runs that some aligned 0x08xxxxxx pointer in the ROM points into. Relocating text leaves
@@ -327,6 +330,7 @@ def _selftest():
     blob = b"\x00\x01" + sj + b"\x00" + "Hello".encode() + b"\x00" + "少し".encode("shift_jis")
     assert scan(blob, sjis_char, 0, len(blob), 4) == [(2, 12)]
     assert scan(blob, sjis_char, 0, len(blob), 2) == [(2, 12), (19, 23)]
+    assert text_like("こんにちは") and not text_like("国咲城")  # kana-free names need --kanji-runs
     entries = {b"\x10": "あ", b"\x11": "い", b"\xf0\x01": "漢"}
     f = tbl_char(entries, 2)
     data = b"\x41\x10\x11\xf0\x01\x10\x42"

@@ -225,7 +225,8 @@ class Bps(unittest.TestCase):
     def test_selftests(self):  # tybo: guard blocked `&& git commit` on a later line; sheet --crop outside the frame;
         # qa_gate init --glob took frame dirs; jp_left needed ~1300 --range args; textcover lost old builds' sweeps
         # Hachiemon: batches' comma-separated Avoid forms never matched; merge added "status" to every entry
-        for script in ("hooks/guard_bash.py", "sheet.py", "qa_gate.py", "jp_left.py", "textcover.py", "../assets/batches.py"):
+        for script in ("hooks/guard_bash.py", "sheet.py", "qa_gate.py", "jp_left.py", "textcover.py", "../assets/batches.py",
+                       "str2352.py", "ctrlbytes.py"):
             r = run(SCRIPTS / script, "--selftest")
             self.assertEqual(r.returncode, 0, script + r.stderr)
 

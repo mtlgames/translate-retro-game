@@ -486,5 +486,117 @@ assert(written["log.txt"]:find("TEXT 80100010 f0 82A0\\n", 1, true), "drawlog ru
                 lua.lua_close(state)
 
 
+def sfo_bytes(params):
+    """A PARAM.SFO from [(key, fmt, data)]."""
+    keys = b"".join(k.encode() + b"\0" for k, _, _ in params)
+    keys += b"\0" * (-len(keys) % 4)
+    kt = 20 + 16 * len(params)
+    index, data, ko = b"", b"", 0
+    for k, fmt, v in params:
+        index += struct.pack("<HHIII", ko, fmt, len(v), len(v), len(data))
+        ko += len(k) + 1
+        data += v
+    return b"\0PSF" + struct.pack("<IIII", 0x101, kt, kt + len(keys), len(params)) + index + keys + data
+
+
+class ProjectGotchasDec2026(unittest.TestCase):
+    """Hayate NP, Seitokai DS / Lv.2 Portable, Himiko-den Renge, Tokyo Mono-hara skill-gotchas.md."""
+
+    def test_tsv_hook_flags_a_row_that_lost_its_trailing_tab(self):
+        # Edit/Write drop a trailing tab: an empty last column vanished in 3 repos, 7 times, despite the rule
+        hook = SCRIPTS / "hooks" / "tsv_cols.py"
+        with tempfile.TemporaryDirectory() as d:
+            def run(name, text):
+                p = Path(d, name)
+                p.write_text(text, encoding="utf-8")
+                return subprocess.run([sys.executable, str(hook)], input=json.dumps(
+                    {"tool_name": "Write", "tool_input": {"file_path": str(p)}}), capture_output=True, text=True)
+            bad = run("b.tsv", "id\ten\tnotes\na\tHi\t\nb\tYo\n# comment\n\n")
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("line 3", bad.stderr)
+            self.assertNotIn("line 2", bad.stderr)
+            self.assertEqual(run("g.tsv", "id\ten\tnotes\r\na\tHi\t\r\n").returncode, 0)
+            self.assertEqual(run("x.txt", "a\tb\nc\n").returncode, 0)
+
+    def test_psp_run_to_resumes_after_a_breakpoint_stop(self):
+        # hayate, seitokai2: a breakpoint stops the CPU short of the target; nothing re-issued runUntilTime: hang
+        class Sock:
+            t = 2
+            def gettimeout(self): return self.t
+            def settimeout(self, t): self.t = t
+        class FakeWS:
+            def __init__(self):
+                self.s, self.us, self.stepping, self.bps = Sock(), 0, True, [500_000]
+                self.events, self.runs = [{"event": "cpu.stepping"}], 0   # the stale entry-point stop
+            def call(self, ev, **k):
+                if ev == "cpu.runUntilTime":
+                    self.runs += 1
+                    hit = [b for b in self.bps if self.us < b < k["us"]]
+                    self.us = hit[0] if hit else k["us"]
+                    self.bps = [b for b in self.bps if b not in hit]
+                    self.events.append({"event": "cpu.stepping"})
+                return {"us": self.us, "stepping": self.stepping}
+            def wait(self, ev):
+                if self.events: return self.events.pop(0)
+                raise psp.socket.timeout
+        r = psp.Run.__new__(psp.Run)
+        r.ws, r.base = FakeWS(), 0
+        r.run_to(60)
+        self.assertGreaterEqual(r.ws.us, 1_000_000 - 100)
+        self.assertEqual(r.ws.runs, 2)
+
+    def test_psp_appendconfig_path_made_absolute(self):
+        # hayate: the EBOOT dump config was ignored silently with a relative --appendconfig path
+        class FakeWS:
+            def __init__(self, *a, **k): pass
+            def call(self, ev, **k): return {"game": True, "us": 0}
+        with tempfile.TemporaryDirectory() as d, patch.object(psp, "WS", FakeWS), \
+                patch.object(psp.subprocess, "Popen") as popen, patch.object(psp.atexit, "register"):
+            popen.return_value.poll.return_value = None
+            psp.Run("emu.exe", "game.iso", d, extra=["--appendconfig=dump.ini"]).close()
+            self.assertIn(f"--appendconfig={os.path.abspath('dump.ini')}", popen.call_args[0][0])
+
+    def test_psp_sav_folder_takes_the_sfo_directory_name(self):
+        # tokyo-mono-hara: a save copied to a folder of another name was invisible to the game
+        sfo = sfo_bytes([("SAVEDATA_DIRECTORY", 0x0204, b"ULJM05000DATA00\0")])
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d, "slot1_backup")
+            src.mkdir()
+            (src / "PARAM.SFO").write_bytes(sfo)
+            psp.seed_saves(os.path.join(d, "ms"), str(src))
+            self.assertTrue(Path(d, "ms/PSP/SAVEDATA/ULJM05000DATA00/PARAM.SFO").exists())
+
+    def test_sfo_binary_param_reads_as_hex(self):
+        # hayate: SAVEDATA_PARAMS / SAVEDATA_FILE_LIST are fmt 0x0004 binary: UnicodeDecodeError
+        import sfo
+        keys = sfo.read(sfo_bytes([("SAVEDATA_PARAMS", 0x0004, b"\x80\xff\x00\x01"), ("TITLE", 0x0204, b"Hi\0")]))
+        self.assertEqual(keys["SAVEDATA_PARAMS"][4], "80ff0001")
+        self.assertEqual(keys["TITLE"][4], "Hi")
+
+    def test_fetch_7z_tries_the_next_unpacker_after_a_0_byte_exe(self):
+        # himiko-den: an unpack that "succeeded" left a 0-byte armips.exe ("not a valid Win32 application" at build)
+        ran = []
+        def run(cmd, **k):
+            ran.append(cmd[0])
+            Path(cmd[-1] if cmd[0] == "tar" else cmd[3][2:], "armips.exe").write_bytes(b"MZ" if cmd[0] == "tar" else b"")
+            return subprocess.CompletedProcess(cmd, 0)
+        with tempfile.TemporaryDirectory() as d, patch.object(fetch_emu.shutil, "which", return_value="x"), \
+                patch.object(fetch_emu.subprocess, "run", run):
+            fetch_emu.unpack("a.7z", "armips.7z", d)
+            self.assertEqual(ran, ["7z", "7za", "tar"])
+            self.assertEqual(Path(d, "armips.exe").read_bytes(), b"MZ")
+
+    def test_disasm_raw_ps1_overlay_defaults_to_mips(self):
+        # himiko-den: a raw overlay with --base 0x80... printed plausible ARM
+        import disasm
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "ovl.bin")
+            p.write_bytes(b"\0" * 16)
+            self.assertEqual(disasm.load(str(p), 0x80100000)[2], "mips")
+            self.assertEqual(disasm.load(str(p), 0x02000000)[2], "arm")
+            p.write_bytes(b"\x7fELF".ljust(18, b"\0") + b"\x08\x00")   # a decrypted PSP EBOOT
+            self.assertEqual(disasm.load(str(p), 0x08804000)[2], "mips")
+
+
 if __name__ == "__main__":
     unittest.main()

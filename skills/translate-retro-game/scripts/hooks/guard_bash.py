@@ -46,7 +46,8 @@ RULES = [
                 r"[^;&\n]*&&[^;]*git\s+commit", re.I),
      "A pipe hides the test exit code, so this would commit on failing tests. Run the tests on their own, check "
      "the result, then commit."),
-    (re.compile(r"\bemu\.py\b(?:[^;&|\n]|&(?!&))*\|(?!\|)\s*(tail|head|Select-Object|select)\b", re.I),
+    # run by python: `grep ... emu.py | head` only reads it
+    (re.compile(r"\bpython[^;&|\n]*\bemu\.py\b(?:[^;&|\n]|&(?!&))*\|(?!\|)\s*(tail|head|Select-Object|select)\b", re.I),
      "Piping emu.py through tail/head/Select-Object hides its exit code, so a failed --smoke reads as a pass. Run "
      "it on its own (or redirect to a file) and read the exit code."),
 ]
@@ -143,6 +144,8 @@ if __name__ == "__main__":
             "Set-Content work/route.txt '900 -'",
             "python emu.py build/g.sfc --smoke > work/smoke.log; tail -5 work/smoke.log",
             "python emu.py build/g.sfc --smoke --headless || head work/smoke.log",
+            "grep -n \"EOFError\" scripts/psp.py scripts/emu.py | head -20",   # reads emu.py, doesn't run it
+            "git log -p tools/emu.py | head -40",
         ]
         for c in bad:
             assert check(c), c

@@ -118,6 +118,8 @@ Never derive a limit from the Japanese length: guessed limits shipped overflow i
 - **No newline in the original** may mean per-item break tables (cell indices) or hand-placed cells wrap it: a `\n` then hides the rest; write the break table from the English.
 - **Windows the script opens or resizes** (an open-window opcode with a size argument): scan the script for those opcodes and give their lines per-entry limits. A 20-character box once got the default 30. Before ruling one too narrow, try the op's always-zero arguments: one turned on the game's screen-edge clamp.
 - **Scrolling and paged views** (encyclopedia, help, logs): scroll the longest marker to its last line. The scroll or page limit is often a separate table sized from the Japanese line counts; one article stopped scrolling before its end.
+- **Buffers sized for the Japanese** cut or crash English that fits its box: a fixed-length copy (`memcpy` of 42 bytes), a name `strncpy`'d into a stack buffer below saved registers (a long name clobbered `$s0`: wrong plate, then a crash), a 64 KB script-load arena, a per-object glyph pool. Build a stress marker at 2–2.5× the JP bytes before the gate, disassemble each string's reader for fixed-count copies, and warp a line with each name code (`{px}`) in the real English build: marker builds replace those codes.
+- **A group is one box per screen layout**, not per file: one pack drawn in upright and sideways boxes, measured as one group, let lint pass lines 5–15 px over. Split groups by a runtime signal (a rotation flag in the text log).
 - Tag each limit in the window data as measured (with the shot) or guess. A LONG line against a guessed limit means measure it, not abbreviate.
 
 **Done when** `boxes.py` exits 0 (every text group has a measured budget and a shot) and the torture line renders correctly.
@@ -157,7 +159,7 @@ Wire all of these into the one-command check (Step 0) so the pre-commit hook run
   - **A known-runs list (`--known`) needs a reason per run, never per location.** Never whitelist a run because it sits inside an extracted region, a translated block or a table. A run inside an extracted entry counts as known only when that entry has English and the old bytes are shown to be unreachable: relocated, with every caller repointed. A run inside an untranslated, data or keep-listed entry fails, unless the keep list names that exact entry. Regenerating the list must never accept new runs wholesale: print new runs, and add each one only after reading it (a baseline labelled by region once buried live level-up text).
   - A text-side check alone once passed with 3 Japanese lines still reachable behind a pointer table.
   - Run `jp_left.py` on the marker build too (phase 5), not only at release: what it finds there is text the extractor missed, found before translation instead of after.
-  - Scan decompressed text too (`jp_left.py` cannot see inside packed blocks); generate `--slots` from the built image's actual pointer locations.
+  - Scan decompressed text too (`jp_left.py` cannot see inside packed blocks), and once with `--kanji-runs --min 2`: the default needs kana in a run, so kanji-only names (castles, items, places) pass unseen; generate `--slots` from the built image's actual pointer locations.
 - **Release gate:** `tools/release.py` (§Release) runs the whole chain, stopping at the first failure, so a release can't skip a step.
 
 ## Pitfalls that reached a user's playtest

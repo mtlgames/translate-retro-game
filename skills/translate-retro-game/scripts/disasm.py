@@ -35,7 +35,10 @@ def load(path, base=None, arch=None):
         return data, base if base is not None else struct.unpack_from("<I", data, 0x18)[0] - 0x800, arch or "mips"
     if path.lower().endswith(".gba"):
         return data, 0x08000000 if base is None else base, arch or "thumb"
-    return data, base or 0, arch or "arm"
+    # a raw file: only a PS1 base (KSEG0) is unambiguous; GBA ROM and PSP RAM share 0x08xxxxxx. A MIPS ELF (a
+    # decrypted PSP EBOOT) says so in e_machine
+    mips = (base or 0) >= 0x80000000 or data[:4] == b"\x7fELF" and data[18:20] == b"\x08\x00"
+    return data, base or 0, arch or ("mips" if mips else "arm")
 
 
 def as_addr(value, base, data):

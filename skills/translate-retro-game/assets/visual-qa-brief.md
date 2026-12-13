@@ -11,7 +11,8 @@ except your one verdict file: no edits to the repo, no git, no subagents.
 ## How to look
 - Read each sheet whole first. If you can't read a line letter by letter, the sheet is too small: `issue`
   "unreadable at sheet scale", so it gets re-shot, rather than a guess at the text. Where text is small, zoom into it with
-  `python -X utf8 $SKILL/scripts/sheet.py SHEET.png --crop x,y,w,h --zoom 3 --out <scratch>.png` and read that.
+  `python -X utf8 $SKILL/scripts/sheet.py SHEET.png --crop x,y,w,h --zoom 3 --out <scratch>/<your chunk>/crop.png` and read that. Keep every file you write in
+  your chunk's own folder: parallel reviewers overwrote each other's helper scripts in a shared one.
 - When something looks wrong, open the same id from `tour_jp/` (`sheet.py EN.png --compare JP.png`). If the
   original shows the same thing, it is the game's own behaviour: `ok`, with a note.
 - Zoom into every Yes/No prompt, selection box, menu row and speech bubble: a few pixels of misalignment don't show

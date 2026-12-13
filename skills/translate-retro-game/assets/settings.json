@@ -18,6 +18,17 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/tsv_cols.py\""
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "compact|clear",

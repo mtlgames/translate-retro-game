@@ -25,6 +25,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HW_INI = os.path.join(HERE, '..', 'assets', 'ppsspp-hw.ini')   # a Japanese PSP-1000, not headless's test defaults
 sys.path.insert(0, HERE)
 import sheet as sheetmod  # noqa: E402  (stdlib PNG reader for the smoke check)
+import sfo  # noqa: E402
+
+# tokyo-mono-hara: headless exits silently on a guest crash; with these flags the log ends with the SIGSEGV pc and the
+# MIPS call stack (an English sprintf overrunning a stack buffer, found in one run). Also seen: a full disk
+CLOSED = ('PPSSPP closed the WebSocket (the game likely crashed): rerun with --emu-arg=--log --emu-arg=--memread=break '
+          '--emu-arg=--memwrite=break and read the end of ppsspp.log; check free disk space too')
 
 
 # ---- WebSocket client (stdlib) ----
@@ -42,7 +48,7 @@ class WS:
     def _read(self, n):
         while len(self.buf) < n:
             c = self.s.recv(1 << 20)
-            if not c: raise EOFError
+            if not c: raise EOFError(CLOSED)
             self.buf += c
         r, self.buf = self.buf[:n], self.buf[n:]; return r
 
@@ -53,7 +59,7 @@ class WS:
             if ln == 126: ln = struct.unpack('>H', self._read(2))[0]
             elif ln == 127: ln = struct.unpack('>Q', self._read(8))[0]
             p = self._read(ln)
-            if op == 8: raise EOFError('PPSSPP closed the WebSocket; check ppsspp.log')
+            if op == 8: raise EOFError(CLOSED)
             if op == 9: self._send(10, p); continue
             if op == 10: continue
             data += p
@@ -119,7 +125,8 @@ def _selftest():
                  (30, True, set()), (36, False, set())], p
     assert plan([(5, {'up'})], 8, set()) == [(0, False, {'up'}), (5, False, set()), (8, False, set())]
     with tempfile.TemporaryDirectory() as t:   # seed_saves: one save folder, or a folder of them
-        one = os.path.join(t, 'src', 'ULJM00001DATA00'); os.makedirs(one); open(os.path.join(one, 'PARAM.SFO'), 'w').close()
+        one = os.path.join(t, 'src', 'ULJM00001DATA00'); os.makedirs(one)
+        open(os.path.join(one, 'PARAM.SFO'), 'wb').write(b'\0PSF' + struct.pack('<IIII', 0x101, 20, 20, 0))   # no keys
         seed_saves(os.path.join(t, 'a'), one); seed_saves(os.path.join(t, 'b'), os.path.join(t, 'src'))
         for m in 'ab': assert os.path.exists(os.path.join(t, m, 'PSP', 'SAVEDATA', 'ULJM00001DATA00', 'PARAM.SFO')), m
 
@@ -151,8 +158,10 @@ def find_emu(arg):
 
 def seed_saves(ms, sav):
     """Copy a save folder (has PARAM.SFO) or a folder of them into memstick MS's PSP/SAVEDATA."""
-    dest = os.path.join(ms, 'PSP', 'SAVEDATA')
-    if os.path.exists(os.path.join(sav, 'PARAM.SFO')): dest = os.path.join(dest, os.path.basename(os.path.normpath(sav)))
+    dest = os.path.join(ms, 'PSP', 'SAVEDATA'); p = os.path.join(sav, 'PARAM.SFO')
+    if os.path.exists(p):   # the game finds it only under its own name (a renamed backup copy was invisible)
+        name = sfo.read(open(p, 'rb').read()).get('SAVEDATA_DIRECTORY', (0, 0, 0, 0, ''))[4]
+        dest = os.path.join(dest, name or os.path.basename(os.path.normpath(sav)))
     shutil.copytree(sav, dest, dirs_exist_ok=True)
 
 class Run:
@@ -162,6 +171,9 @@ class Run:
         self.port = free_port()
         self.ms = memstick or os.path.join(out, 'memstick')
         if not any(x.startswith('--appendconfig') for x in extra): extra = [f'--appendconfig={HW_INI}', *extra]
+        # hayate: a relative --appendconfig path was ignored silently
+        extra = [f'--appendconfig={os.path.abspath(x.split("=", 1)[1])}' if x.startswith('--appendconfig=') else x
+                 for x in extra]
         cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -186,11 +198,13 @@ class Run:
     def run_to(self, f):
         """Run until frame F (from the start or the loaded state) and stop there."""
         target = self.base + round(f * FRAME_US)
-        if target > self.ws.call('cpu.status')['us'] + 100:
-            self.ws.call('cpu.runUntilTime', us=target)
-            # an older cpu.stepping (the entry-point break) may still be queued: go by the clock, which stops up to
-            # a cycle short of the target
-            while self.wait_stop(target) and self.ws.call('cpu.status')['us'] < target - 100: pass
+        while True:   # go by the clock, which stops up to a cycle short of the target
+            st = self.ws.call('cpu.status')
+            if st['us'] >= target - 100: return
+            # stopped short: a breakpoint (resuming does not re-hit it) or the entry point. Running: the event we
+            # just took was an older cpu.stepping still queued, so wait for the real one
+            if st['stepping']: self.ws.call('cpu.runUntilTime', us=target)
+            self.wait_stop(target)
 
     def wait_stop(self, target):
         """Wait for cpu.stepping after a runUntilTime to TARGET (us). PPSSPPHeadless can run past the target without

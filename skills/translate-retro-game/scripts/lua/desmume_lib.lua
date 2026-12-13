@@ -23,7 +23,8 @@ end
 -- DeSmuME shows Lua errors in its script window and keeps emulating: wrap every callback so errors exit 2.
 function L.safe(fn) return function(...) local ok, e = pcall(fn, ...); if not ok then L.fail(e) end end end
 -- memory.registerexec(addr, fn) / registerwrite(addr, size, fn), memory.readbyte(addr) etc. are DeSmuME's own.
--- Exec hooks fire under JIT on the QA fork; stock DeSmuME needs --debugger (interpreter) for them.
+-- Exec and read hooks under JIT (QA fork) miss calls, and stock DeSmuME fires them only in the interpreter: pass
+-- --debugger for any hook that must fire.
 local execFns = {}
 function L.on_exec(addr, fn)
   if not execFns[addr] then

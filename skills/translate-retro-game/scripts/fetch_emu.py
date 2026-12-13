@@ -137,13 +137,19 @@ def pick(name, os_, arch, version=None):
     return hits[0]["name"], hits[0]["browser_download_url"], rel["tag_name"]
 
 
+def empty_exes(dest):
+    """himiko-den: a failed 7z unpack left a 0-byte armips.exe that broke only at build time."""
+    return [os.path.join(r, f) for r, _, fs in os.walk(dest) for f in fs
+            if f.lower().endswith((".exe", ".dll")) and os.path.getsize(os.path.join(r, f)) == 0]
+
+
 def unpack(archive, name, dest):
     low = name.lower()
     if low.endswith(".zip"):
         zipfile.ZipFile(archive).extractall(dest)
     elif low.endswith(".7z"):  # no stdlib reader: 7-Zip, or bsdtar (Windows 10+ tar.exe, macOS tar) which reads 7z
         for cmd in (["7z", "x", "-y", "-o" + dest, archive], ["7za", "x", "-y", "-o" + dest, archive], ["tar", "-xf", archive, "-C", dest]):
-            if shutil.which(cmd[0]) and subprocess.run(cmd, capture_output=True).returncode == 0:
+            if shutil.which(cmd[0]) and subprocess.run(cmd, capture_output=True).returncode == 0 and not empty_exes(dest):
                 return
         sys.exit(f"can't unpack {name}: install 7-Zip (7z on PATH) and rerun")
     elif low.endswith(".appimage"):

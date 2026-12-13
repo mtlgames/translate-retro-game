@@ -8,7 +8,10 @@ def read(b):
     for i in range(n):
         ko, fmt, ln, mx, do = struct.unpack_from('<HHIII', b, 20 + 16 * i)
         key = b[kt + ko:b.index(b'\0', kt + ko)].decode(); raw = b[dt + do:dt + do + ln]
-        val = raw.rstrip(b'\0').decode('utf-8') if fmt in (0x0004, 0x0204) else int.from_bytes(raw, 'little')
+        if fmt == 0x0404: val = int.from_bytes(raw, 'little')
+        else:   # 0x0004 is also binary (a save's SAVEDATA_PARAMS, SAVEDATA_FILE_LIST): hex when it isn't text
+            try: val = raw.rstrip(b'\0').decode('utf-8')
+            except UnicodeDecodeError: val = raw.hex()
         out[key] = (fmt, ln, mx, dt + do, val)
     return out
 

@@ -53,15 +53,13 @@ def merge_settings(repo, hooks, skill_path, changes):
     for k, v in asset["permissions"].items():
         perms[k] = perms.get(k, []) + [x for x in v if x not in perms.get(k, [])]
     if hooks:
-        guard = f'python "{skill_path}/scripts/hooks/guard_bash.py"'
         for event, groups in asset["hooks"].items():
             have = cur.setdefault("hooks", {}).setdefault(event, [])
             cmds = {h.get("command") for g in have for h in g.get("hooks", [])}
             for g in groups:
                 g = json.loads(json.dumps(g))  # copy
                 for h in g["hooks"]:
-                    if "guard_bash.py" in h["command"]:
-                        h["command"] = guard
+                    h["command"] = h["command"].replace("$CLAUDE_PROJECT_DIR/.claude/hooks/", f"{skill_path}/scripts/hooks/")
                 if not any(h["command"] in cmds for h in g["hooks"]):
                     have.append(g)
     if json.dumps(cur, sort_keys=True) != before:

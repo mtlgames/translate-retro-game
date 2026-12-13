@@ -17,7 +17,7 @@ Repo scripts read it from `tools/skill.py` (`from skill import SKILL`; `python t
 
 - **Edit source files with your file-edit tool** (Edit/Write, apply_patch). Heredocs, `sed -i` and Python `.replace()` scripts turn `\n`, `\x00`, `\uXXXX` into real newlines, NULs and raw characters, and `sed -i` strips CRLF. The Claude Code guard blocks these; other agents must just not do it. A throwaway analysis script: write it to a temp file with the same tool and run it.
 - **`python -X utf8`** for anything that prints Japanese. `-I` ignores `PYTHONUTF8`. On Windows, `python3` may be the Microsoft Store alias: use whichever interpreter `--version` confirms. From Git Bash, give Python `C:/...` paths (`cygpath -m`); only `emu.py`, `scene_states.py` and `freeze.py` convert `/c/...` themselves.
-- **TSV edits keep empty columns.** Rewrite small TSVs whole or through a TSV writer, and assert each row's column count. Split on tabs: `csv`'s default quoting eats a `"` that opens a field.
+- **TSV edits keep empty columns.** Edit/Write drop a tab that ends a line or an edit string, so an empty last column vanishes: rewrite small TSVs whole or through a TSV writer, end each edit inside a column, and assert each row's column count (the plugin's `hooks/tsv_cols.py` flags short rows after each edit). Split on tabs: `csv`'s default quoting eats a `"` that opens a field.
 - **Read long files in parts** (offset/limit). Output-trimming plugins (Claude Code's context-mode) return a stub for a whole-file Read above ~4 KB, for subagents too. Say so in every dispatch.
 - **Exit codes gate.** Run tests (and `emu.py`) on their own and read the result before committing: `pytest | tail && git commit` commits on failure. The guard blocks that pattern.
 - **Boot it yourself before the user plays it:** every build you hand over passes `emu.py --smoke`.
@@ -35,7 +35,7 @@ Repo scripts read it from `tools/skill.py` (`from skill import SKILL`; `python t
 ## Translation defaults (confirm with the user, then record in `glossary.md`, with the options and reasons in `docs/decisions.md`)
 
 Offer these as defaults instead of guessing:
-- **Full names and terms, no abbreviations.** When text doesn't fit, prefer engine work: a wider box, VWF, a tiny font, relocation, extra pages. Abbreviate only as a flagged last resort.
+- **Full names and terms, no abbreviations.** When text doesn't fit, prefer engine work: a wider box or menu window (widen the container, not just the string), VWF, scrolling the selected item's text when the cursor is on it (marquee, for fixed-width list cells), a tiny font, relocation, extra pages. Abbreviate only as a flagged last resort.
 - **Names match `glossary.md` exactly.** Near-miss spellings ("Bran" for "Plan") are what users catch most.
 - **No suffix glued onto a variable** ("1th"): rephrase, e.g. "Contest No. 1". `batches.py check` flags it.
 - **Jokes and wordplay keep their punch**, even if the literal meaning shifts.

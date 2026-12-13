@@ -245,6 +245,7 @@ def make(d, cols=4, div=None, limit=16, changed=0.0, out=None, lo=None, hi=None,
     first = d if isinstance(d, str) else d[0]
     out = out or os.path.join(first if os.path.isdir(first) else os.path.dirname(paths[0]) or ".", "sheet.png")
     stem, ext = os.path.splitext(out)
+    ext = ext or ".png"; out = stem + ext   # an extension-less PNG is refused by image readers
     pages = []
     for k in range(0, len(imgs), per):
         page = out if k == 0 else f"{stem}_{k // per + 1}{ext}"
@@ -289,6 +290,8 @@ def _selftest():
             write_png(os.path.join(t, f"f{k:06d}.png"), 2, 2, [bytes(6)] * 2)
         pages = make(t, cols=2, limit=2, out=os.path.join(t, "nested", "sheet.png"))
         assert [os.path.basename(x) for x in pages] == ["sheet.png", "sheet_2.png", "sheet_3.png"]
+        pages = make(t, cols=2, limit=2, out=os.path.join(t, "bare", "s"))   # himiko: an extension-less PNG nobody read
+        assert [os.path.basename(x) for x in pages] == ["s.png", "s_2.png", "s_3.png"], pages
         big = make(t, cols=4, limit=16, scale=600, out=os.path.join(t, "z.png"))  # 1200 px tiles: 1 per page
         assert len(big) == 5 and read_png(big[0])[:2] == (1202, 1202)
         anim = [os.path.join(t, f"a{k}.png") for k in range(4)]  # left pixel animates, the box (right pixel) holds
