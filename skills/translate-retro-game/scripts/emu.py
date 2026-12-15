@@ -416,8 +416,8 @@ def run(a):
         sys.exit(f"unsupported ROM type {ext}")
     if not (a.route or a.route_str or a.frames):
         sys.exit("give --route, --route-str or --frames")
-    exe = a.emu
-    exe = exe or find_emu(system)
+    # absolute: DeSmuME and PCSX-Redux start in their own folder, where a relative --emu no longer resolves
+    exe = os.path.abspath(a.emu) if a.emu else find_emu(system)
     tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
     if system == "nds" and os.path.normcase(os.path.realpath(exe)).startswith(tmp):
         sys.exit(f"{exe}: DeSmuME under the system temp dir switches to a per-user settings path and crashes at "
