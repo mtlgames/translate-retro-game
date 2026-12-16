@@ -39,6 +39,7 @@ Offer these as defaults instead of guessing:
 - **Names match `glossary.md` exactly.** Near-miss spellings ("Bran" for "Plan") are what users catch most.
 - **No suffix glued onto a variable** ("1th"): rephrase, e.g. "Contest No. 1". `batches.py check` flags it.
 - **Jokes and wordplay keep their punch**, even if the literal meaning shifts.
+- **Voiced FMVs get English subtitles**: plain outlined text, no background box, each line in its speaker's voice (`references/translation.md` §Voiced FMV).
 - **A second language on a finished repo** reuses the engine and tools: read `references/translation.md` §Second language first.
 - **Release zip = patch + README only.**
 
