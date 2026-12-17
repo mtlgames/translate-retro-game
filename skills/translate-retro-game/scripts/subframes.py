@@ -1,6 +1,6 @@
 """subframes.py: one frame per subtitle line, for naming each FMV line's speaker (translation.md §Voiced FMV).
 
-    python -X utf8 subframes.py MOVIE SUBS.srt|.ass OUTDIR
+    python -X utf8 subframes.py MOVIE SUBS.srt|.ass|.tsv OUTDIR
     python -X utf8 subframes.py --selftest
 
 Grabs the frame at each line's midpoint with ffmpeg (OUTDIR/NNN_SS.mmm.png) and writes OUTDIR/lines.tsv:
@@ -46,8 +46,18 @@ def parse(text, ext):
                 t = [secs(*re.match(r"(\d+):(\d+):(\d+)\.(\d+)", d[k]).groups()) for k in ("start", "end")]
                 body = re.sub(r"\{[^}]*\}", "", d["text"]).replace("\\N", " / ").replace("\\n", " / ")
                 lines.append((t[0], t[1], body))
+    elif ext == ".tsv":  # seconds; header with start/end (+ en/ja/text) or bare start, end, text
+        rows = [r.split("\t") for r in text.replace("\r", "").split("\n") if r.strip()]
+        head = [c.strip().lower() for c in rows[0]] if rows else []
+        if "start" in head:
+            rows = rows[1:]
+            col = next((head.index(c) for c in ("ja", "text", "en") if c in head), len(head) - 1)
+            a, b = head.index("start"), head.index("end")
+        else:
+            a, b, col = 0, 1, 2
+        lines = [(float(r[a]), float(r[b]), r[col].strip() if col < len(r) else "") for r in rows]
     else:
-        raise ValueError(f"unknown subtitle type {ext}: want .srt or .ass")
+        raise ValueError(f"unknown subtitle type {ext}: want .srt, .ass or .tsv")
     return sorted(lines)
 
 
@@ -79,6 +89,8 @@ def selftest():
            "Dialogue: 0,0:00:03.50,0:00:05.00,Default,,0,0,0,,{\\an2}Wait, what?\\NNo!\n"
            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,First\n")
     assert parse(ass, ".ass") == [(1.0, 2.0, "First"), (3.5, 5.0, "Wait, what? / No!")], parse(ass, ".ass")
+    assert parse("0.00\t7.04\tああ\n7.04\t8.90\t何\n", ".tsv") == [(0.0, 7.04, "ああ"), (7.04, 8.9, "何")]
+    assert parse("id\tstart\tend\tja\ten\nx\t1.5\t2\tはい\tYes\n", ".tsv") == [(1.5, 2.0, "はい")]
     try: parse("", ".vtt"); raise AssertionError("accepted .vtt")
     except ValueError: pass
     print("selftest ok")
