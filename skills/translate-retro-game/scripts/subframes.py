@@ -5,7 +5,11 @@
 
 Grabs the frame at each line's midpoint with ffmpeg (OUTDIR/NNN_SS.mmm.png) and writes OUTDIR/lines.tsv:
 n, start, end, frame, speaker (empty: fill it in from the frame and the voice; `?` if unsure), text.
-MOVIE is anything ffmpeg reads; for a PS1 STR run str2352.py first and pass `-f psxstr` via FFMPEG_IN="-f psxstr".
+TSV: seconds (Whisper CLI's integer milliseconds are detected); header with start/end (text from ja, text or en)
+or bare start, end, text. A TSV with an id column holding several movies (S01B_00, S02_00 ..) is cut to the
+ids that start with MOVIE's file stem + "_".
+MOVIE is anything ffmpeg reads. A PS1 .str is read as psxstr; dumpsxiso's 2336-byte sectors are converted
+(str2352.py) to a temporary copy in OUTDIR. FFMPEG_IN="-f fmt .." overrides the input options.
 """
 import os
 from pathlib import Path
@@ -14,6 +18,8 @@ import shlex
 import subprocess
 import sys
 
+import str2352
+
 SRT_TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)")
 
 
@@ -21,8 +27,8 @@ def secs(h, m, s, frac):
     return int(h) * 3600 + int(m) * 60 + int(s) + int(frac) / 10 ** len(frac)
 
 
-def parse(text, ext):
-    """[(start, end, text)] from SRT or ASS text."""
+def parse(text, ext, movie=None):
+    """[(start, end, text)] from SRT, ASS or TSV text; movie (a file stem) picks its rows from a multi-movie TSV."""
     lines = []
     if ext == ".srt":
         for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
@@ -53,21 +59,36 @@ def parse(text, ext):
             rows = rows[1:]
             col = next((head.index(c) for c in ("ja", "text", "en") if c in head), len(head) - 1)
             a, b = head.index("start"), head.index("end")
+            if movie and "id" in head:
+                i, pre = head.index("id"), movie.lower() + "_"
+                mine = [r for r in rows if r[i].lower().startswith(pre)]
+                if not mine and any("_" in r[i] for r in rows):
+                    raise ValueError(f"no id starting {pre!r}: pass the movie whose stem names its rows")
+                rows = mine or rows
         else:
             a, b, col = 0, 1, 2
-        lines = [(float(r[a]), float(r[b]), r[col].strip() if col < len(r) else "") for r in rows]
+        # Whisper's CLI writes integer milliseconds; seconds files carry decimals
+        ms = rows and all(re.fullmatch(r"\d+", r[k].strip()) for r in rows for k in (a, b))
+        lines = [(float(r[a]) / (1000 if ms else 1), float(r[b]) / (1000 if ms else 1),
+                  r[col].strip() if col < len(r) else "") for r in rows]
     else:
         raise ValueError(f"unknown subtitle type {ext}: want .srt, .ass or .tsv")
     return sorted(lines)
 
 
 def main(movie, subs, out):
-    lines = parse(Path(subs).read_text(encoding="utf-8-sig"), Path(subs).suffix.lower())
+    lines = parse(Path(subs).read_text(encoding="utf-8-sig"), Path(subs).suffix.lower(), Path(movie).stem)
     if not lines:
         sys.exit(f"{subs}: no subtitle lines")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    pre = shlex.split(os.environ.get("FFMPEG_IN", ""))
+    pre, tmp = shlex.split(os.environ.get("FFMPEG_IN", "")), None
+    if not pre and Path(movie).suffix.lower() == ".str":
+        pre, d = ["-f", "psxstr"], Path(movie).read_bytes()
+        if len(d) % 2352 or d[:12] != str2352.SYNC:
+            tmp = out / ".movie.2352.str"
+            tmp.write_bytes(str2352.convert(d))
+            movie = str(tmp)
     rows = ["n\tstart\tend\tframe\tspeaker\ttext"]
     for n, (a, b, text) in enumerate(lines, 1):
         mid = (a + b) / 2
@@ -77,6 +98,8 @@ def main(movie, subs, out):
         if r.returncode or not png.exists():
             print(f"line {n} at {mid:.3f}s: no frame ({r.stderr.strip()[-200:]})", file=sys.stderr)
         rows.append(f"{n}\t{a:.3f}\t{b:.3f}\t{png.name if png.exists() else ''}\t\t{text}")
+    if tmp:
+        tmp.unlink()
     (out / "lines.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     print(f"{out}: {len(lines)} lines, {sum(1 for r in rows[1:] if r.split(chr(9))[3])} frames, lines.tsv")
 
@@ -91,6 +114,12 @@ def selftest():
     assert parse(ass, ".ass") == [(1.0, 2.0, "First"), (3.5, 5.0, "Wait, what? / No!")], parse(ass, ".ass")
     assert parse("0.00\t7.04\tああ\n7.04\t8.90\t何\n", ".tsv") == [(0.0, 7.04, "ああ"), (7.04, 8.9, "何")]
     assert parse("id\tstart\tend\tja\ten\nx\t1.5\t2\tはい\tYes\n", ".tsv") == [(1.5, 2.0, "はい")]
+    multi = "id\tstart\tend\tja\ten\nS01_00\t1\t2.5\tA\ta\nS01B_00\t3.0\t4\tB\tb\nS01B_01\t5\t6\tC\tc\n"
+    assert parse(multi, ".tsv", "S01B") == [(3.0, 4.0, "B"), (5.0, 6.0, "C")]
+    assert parse(multi, ".tsv", "S01") == [(1.0, 2.5, "A")]
+    try: parse(multi, ".tsv", "S99"); raise AssertionError("accepted unknown movie")
+    except ValueError: pass
+    assert parse("start\tend\ttext\n0\t1500\tA\n1500\t3020\tB\n", ".tsv") == [(0.0, 1.5, "A"), (1.5, 3.02, "B")]
     try: parse("", ".vtt"); raise AssertionError("accepted .vtt")
     except ValueError: pass
     print("selftest ok")
