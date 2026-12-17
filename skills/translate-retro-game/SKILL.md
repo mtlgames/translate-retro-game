@@ -99,6 +99,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `s9x_state.py` + `lua/probes/s9x_load.lua` | Run a player's Snes9x/RetroArch state in Mesen |
 | `lua/probes/` | `watch`, `ramdump`, `ppudump`, `snes_romreads`, `snes_dmalog`, `textcover`, `drawlog` (`emulator-qa.md` §Hooks) |
 | `sheet.py` | Contact sheets, crops, zoom, compare |
+| `prune_runs.py` | Before each tour: delete past rounds' frames and states, keep their logs |
 | `boxes.py` | Width gate by text group (`references/pipeline.md` §Width gate); `--widest N` for stress picks |
 | `inkbox.py`, `rectcover.py` | Off-centre ink in a box; original text past a clear rect, pixels changed outside it (`--new`) |
 | `vramtext.py` | SNES tilemap text check: drawn columns vs expected characters |

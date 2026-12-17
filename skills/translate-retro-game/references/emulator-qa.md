@@ -114,6 +114,7 @@ The `L.*` API is in `emu.py --help`; dump file layouts are above `L.dump_ppu` in
 - Claude Code reaps `run_in_background` shells under memory pressure (a 534-scene warp batch, twice; verdict runs while idle), and an Orca or agent job kills its children when it ends. Start anything over ~10 minutes detached: `Start-Process python -ArgumentList '-X','utf8',... -WindowStyle Hidden -RedirectStandardOutput work/qa/run.log` (Windows) or `setsid nohup ... > log 2>&1 &`, then watch its log.
 - Make it resumable: one output per item, skip items whose output is newer than the build (`scene_states.py regen --resume`; a project tour does the same), so a killed run goes on where it died.
 - Free disk before a long run: old `_run/` dirs, states of past builds, frame dumps already made into sheets.
+- **Before every tour round** (not at the end of the project; one round's frames ran to 12 GB): `prune_runs.py work/qa/cover/<past rounds>.. --refs docs/status.md "work/qa/verdicts/*.tsv" --yes`. It deletes their frames, sheets and states and keeps every log, so `textcover.py` and `qa_gate.py init --cover` still read them. Paths cited in `--refs` stay. Leave the last reviewed round out of the list as the baseline to compare against.
 
 ## Visual QA (phase 8: reviewers read the sheets, a gate counts them)
 
