@@ -55,6 +55,20 @@ A project `tools/tour.py` forces every screen of every case, then **reads the te
 - **Which string was shown:** log the writer's pointer register at its entry (Mesen keys `cpu.dbr`, `cpu.x`, `cpu.y`) rather than a copy in a task slot, and map it to an id from the build's own layout.
 - Keep screenshots per case; the tour exits non-zero on any failed case so the release gate can use it.
 
+## Making long tours and string-viewer runs faster
+
+Measured on a 20-thread machine, 12 viewer blocks (cold boot per block), unthrottled DeSmuME:
+- Emulator count is the lever: 3 parallel took 1988 s, 10 took 1202 s. Time is spent inside the emulator, so a faster launcher script (Rust, etc.) gains nothing.
+- An adaptive count (ramp up while CPU is idle, back off when busy) took 1295 s: no better than a fixed 8-10. Don't build one.
+- Frameskip changed neither the shots (byte-identical) nor the time. Don't bother.
+- Past ~10 parallel emulators some runs hang. Give every block a timeout and one automatic retry of just that block, and make a hung emulator's log and dir safe to delete (kill it first; Windows holds the log open).
+
+Untested ideas, worth trying before a big tour round and keeping only if timed:
+- **Skip unchanged blocks:** key each block's `done` marker on a hash of that block's own strings plus the font, engine and build code, not the whole build. A one-line text fix then re-runs one or two blocks.
+- **Resume from a savestate** taken at each scene or block start instead of cold-booting and warping every time (regenerate after any font, graphics or code edit).
+- **Advance when the text box finishes** (a writer-done flag or a pixel-stable check) instead of holding a fixed frame count.
+- **Drop repeat shots** (same hash as the previous shot) before they enter contact sheets: it shortens review, not emulator time.
+
 ## Text coverage (phase 8, a release gate)
 
 A tour proves only the screens it visits. Coverage lists the text it never reached, which becomes new scene-list entries. Run the string viewer (§Debug tool) first: it reaches most strings in one pass, so the misses left are the screens it can't draw.
