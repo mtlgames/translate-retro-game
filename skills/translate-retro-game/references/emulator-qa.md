@@ -63,8 +63,9 @@ Measured on a 20-thread machine, 12 viewer blocks (cold boot per block), unthrot
 - Frameskip changed neither the shots (byte-identical) nor the time. Don't bother.
 - Past ~10 parallel emulators some runs hang. Give every block a timeout and one automatic retry of just that block, and make a hung emulator's log and dir safe to delete (kill it first; Windows holds the log open).
 
+`scripts/pool.py` enforces the first and last points: `run_pool(...)` caps workers (min(10, cores/2)), `run_cmd` kills a hung emulator's process tree at the timeout, failed jobs retry once alone, and a job whose `marker` holds the same `key` is skipped. Build every tour or viewer runner on it instead of a hand-rolled pool. Make `key` the hash of that job's own strings plus the font, engine and build code, never the whole build, so a one-line text fix re-runs one or two blocks (the skip logic is selftested; its time saving is not yet measured).
+
 Untested ideas, worth trying before a big tour round and keeping only if timed:
-- **Skip unchanged blocks:** key each block's `done` marker on a hash of that block's own strings plus the font, engine and build code, not the whole build. A one-line text fix then re-runs one or two blocks.
 - **Resume from a savestate** taken at each scene or block start instead of cold-booting and warping every time (regenerate after any font, graphics or code edit).
 - **Advance when the text box finishes** (a writer-done flag or a pixel-stable check) instead of holding a fixed frame count.
 - **Drop repeat shots** (same hash as the previous shot) before they enter contact sheets: it shortens review, not emulator time.
