@@ -8,7 +8,7 @@ n, start, end, frame, speaker (empty: fill it in from the frame and the voice; `
 TSV: seconds (Whisper CLI's integer milliseconds are detected); header with start/end (text from ja, text or en)
 or bare start, end, text. A TSV with an id column holding several movies (S01B_00, S02_00 ..) is cut to the
 ids that start with MOVIE's file stem + "_".
-MOVIE is anything ffmpeg reads. A PS1 .str is read as psxstr; dumpsxiso's 2336-byte sectors are converted
+MOVIE is anything ffmpeg reads (PSP .pmf works). A PS1 .str is read as psxstr; dumpsxiso's 2336-byte sectors are converted
 (str2352.py) to a temporary copy in OUTDIR. FFMPEG_IN="-f fmt .." overrides the input options.
 """
 import os
@@ -93,9 +93,14 @@ def main(movie, subs, out):
     for n, (a, b, text) in enumerate(lines, 1):
         mid = (a + b) / 2
         png = out / f"{n:03d}_{mid:06.3f}.png"
-        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{mid:.3f}", *pre, "-i", movie,
-                            "-frames:v", "1", str(png)], capture_output=True, text=True)
-        if r.returncode or not png.exists():
+        ss = ["-ss", f"{mid:.3f}"]
+        for args in (ss + pre + ["-i", movie], pre + ["-i", movie] + ss):  # fast seek, then decode-from-start
+            png.unlink(missing_ok=True)  # PSP .pmf: fast seek lands off a keyframe and h264 fails
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", *args, "-frames:v", "1", str(png)],
+                               capture_output=True, text=True)
+            if not r.returncode and png.exists():
+                break
+        else:
             print(f"line {n} at {mid:.3f}s: no frame ({r.stderr.strip()[-200:]})", file=sys.stderr)
         rows.append(f"{n}\t{a:.3f}\t{b:.3f}\t{png.name if png.exists() else ''}\t\t{text}")
     if tmp:
