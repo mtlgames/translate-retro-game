@@ -13,6 +13,9 @@
                                                           one story-pass file per chapter, in story order
     python -X utf8 tools/batches.py fit "text" [--box GROUP | --id ID]   width per line against that box's limit;
                                                           --id: that entry's limit and every check, as check runs them
+    python -X utf8 tools/batches.py vitality [bNNN ...] [--out work/qa/vitality]   lexical variety (MATTR) overall
+                                                          and per speaker, repeated trigrams, and a blinded voice
+                                                          sample for the story reviewer (key in a separate file)
     python -X utf8 tools/batches.py terms                 names and term families in 2+ batches missing from glossary.md
 
 Copied from the skill's assets/batches.py. Fit the ADAPTER section to this game's text format; the rest is shared.
@@ -487,6 +490,52 @@ def terms():
     return 0
 
 
+def mattr(words, window=100):
+    """Moving-average type-token ratio: share of distinct words per `window`-word stretch, so length doesn't skew it."""
+    if len(words) <= window:
+        return len(set(words)) / max(len(words), 1)
+    seen = Counter(words[:window])
+    distinct, total = len(seen), 0
+    for n in range(window, len(words) + 1):
+        total += distinct
+        if n == len(words):
+            break
+        seen[words[n]] += 1
+        distinct += seen[words[n]] == 1
+        seen[words[n - window]] -= 1
+        distinct -= seen[words[n - window]] == 0
+    return total / (len(words) - window + 1) / window
+
+
+def vitality(rows, out):
+    """rows: [(speaker, English)]. Flat text reads as low MATTR and many repeated trigrams; the blinded sample asks
+    the story reviewer whether each voice is recognisable without its name."""
+    import random
+    words = lambda en: re.findall(r"[a-z']+", TOKEN.sub(" ", en.replace(NEWLINE, " ")).lower())
+    every = [w for _, en in rows for w in words(en)]
+    tri = Counter(" ".join(t) for _, en in rows for ws in [words(en)] for t in zip(ws, ws[1:], ws[2:]))
+    by = {}
+    for sp, en in rows:
+        if sp:
+            by.setdefault(sp, []).append(en)
+    print(f"{len(rows)} lines, {len(every)} words, MATTR-100 {mattr(every):.3f} (lower is flatter)")
+    print("per speaker (15+ lines), flattest first:")
+    stats = sorted((mattr([w for en in ens for w in words(en)]), sp, len(ens)) for sp, ens in by.items() if len(ens) >= 15)
+    for m, sp, n in stats:
+        print(f"  {m:.3f}  {sp} ({n} lines)")
+    print("repeated trigrams: " + ", ".join(f"{t!r} {c}" for t, c in tri.most_common(15) if c > 2))
+    rng = random.Random(0)
+    top = sorted(by, key=lambda sp: -len(by[sp]))[:8]
+    rng.shuffle(top)
+    out.mkdir(parents=True, exist_ok=True)
+    sample = [f"## Speaker {chr(65 + n)}\n" + "\n".join(rng.sample(by[sp], min(5, len(by[sp])))) for n, sp in enumerate(top)]
+    (out / "voices.txt").write_text("Who is each speaker? Name them from the voice alone.\n\n" + "\n\n".join(sample) + "\n",
+                                    encoding="utf-8", newline="\n")
+    (out / "voices_key.txt").write_text("".join(f"{chr(65 + n)}\t{sp}\n" for n, sp in enumerate(top)), encoding="utf-8")
+    print(f"blinded voice sample: {out / 'voices.txt'} (key: voices_key.txt)")
+    return 0
+
+
 def opt(args, flag, default=None):
     """The value after flag; both leave args."""
     if flag not in args:
@@ -506,6 +555,14 @@ def main(argv):
     cmd, args = argv[0], list(argv[1:])
     if cmd == "split":
         return split(int(args[args.index("--size") + 1]) if "--size" in args else 3500)
+    if cmd == "vitality":
+        out = ROOT / opt(args, "--out", "work/qa/vitality")
+        entries = index()
+        if args:
+            rows = [(entries[i].get("speaker", "") if i in entries else "", en) for b in args for i, en in read_out(b)]
+        else:
+            rows = [(e.get("speaker", ""), e["en"]) for e in entries.values() if e.get("en")]
+        return vitality(rows, out)
     if cmd == "terms":
         return terms()
     if cmd == "fit":
@@ -586,6 +643,8 @@ def _selftest():
         except SystemExit:
             pass
         assert main(["merge", "b001", "--overwrite"]) == 0 and index()["a"]["en"] == "Min arrived"
+        assert mattr("a b a b".split(), 2) == 1.0 and mattr("a a a a".split(), 2) == 0.5
+        assert abs(mattr("a b c a".split(), 3) - 1.0) < 1e-9 and mattr("x".split()) == 1.0
     print("selftest ok")
 
 
