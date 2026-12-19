@@ -110,6 +110,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `review_agent.py` | One read-only review by the review agent when there are no subagents |
 | `vqa.py` | Visual-QA verdicts for `qa_gate.py` chunks through the review agent: batched, parallel, EN\|JP pairs. The controller reads verdicts, not sheets |
 | `jp_left.py` | Japanese left in the build (`--slots`, `--gba-ptrs`), or drawn at run time (`--log`) |
+| `ocr_jp.py` | Optional local OCR: which screenshots or graphics PNGs still read as Japanese (`graphics.md` §Survey) |
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
 | `iso9660.py`, `cpk.py`, `gim.py`, `sfo.py`, `showgim.py`, `typeset.py`, `jpscan.py` | PSP / disc image work (`references/platform-psp.md`) |
