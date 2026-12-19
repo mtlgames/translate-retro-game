@@ -77,6 +77,7 @@ Cloning English into another language (Vietnamese on top of English, same engine
 - Leave the edge pixel free: a 216 px box with auto-wrap needed a 208 px limit.
 - If a full box waits for a key press before it scrolls, the line count is a hard limit wherever text plays without input (attract demos, auto-advancing scenes).
 - Translators get a **soft** target (~85–95 chars per box) and a dry run, `python -X utf8 tools/batches.py fit "text\nmore" --box GROUP`; `check` is the hard gate.
+- **Overflow-only fit loop.** When `check` fails only on width, don't re-run the batch: `batches.py check bNNN --overflow-out work/tl/over.tsv` writes just the lines over their box (id, limit, problem, JP, English). A fit agent shortens those, keeping meaning and codes, using `fit --id`, and returns id<TAB>English; `batches.py fix FILE` applies it. Repeat until the file is empty.
 - Placeholders (`@I`, `@E`, `[name]`): no suffixes glued on, singular-safe pronouns, no a/an right before them.
 
 ## Voiced FMV
