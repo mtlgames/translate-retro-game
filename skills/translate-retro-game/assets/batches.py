@@ -34,6 +34,14 @@ GLOSSARY = ROOT / "glossary.md"
 MAX_ENTRIES = 150
 STUB = 6  # a multi-line entry's last line shorter than this is an orphaned word
 JAPANESE = re.compile(r"[぀-ヿ一-鿿]")
+# warnings only (check and lint print them, exit code unchanged): AI-translation tells, and reaction crutches that
+# repeat within a window of script lines. glossary.md adds this game's own with "Slop: phrase, phrase" lines.
+SLOP = ["couldn't help but", "a faint smile", "pierced the silence", "let out a breath", "a testament to",
+        "little did they know", "it's not just about", "sent shivers down", "hung heavy in the air", "a mixture of",
+        "steel yourself", "unspoken understanding", "a wave of", "a sense of", "in the grand scheme"]
+CRUTCHES = ["well, well", "honestly,", "wait a second", "i see.", "hold on,", "that's right,", "no way!", "you know,",
+            "i mean,", "seriously,", "for real"]
+CRUTCH_WINDOW, CRUTCH_MAX = 100, 3
 BLANK = " 　"
 
 # ---- ADAPTER: this game's text format ----
@@ -205,6 +213,34 @@ def glossary():
             avoid = [x.strip() for x in re.split(r"[/,]", cells[4]) if x.strip()] if len(cells) > 4 else []
             rows.append(([x.strip() for x in cells[0].split("/")], [x.strip() for x in cells[1].split("/")], avoid))
     return rows
+
+
+def slop_warnings(rows):
+    """[(id, warning)] over [(id, English)] in script order: a SLOP phrase (or glossary.md "Slop:" one) anywhere, a
+    CRUTCH used more than CRUTCH_MAX times within CRUTCH_WINDOW consecutive lines (reported once per run)."""
+    extra = [x.strip().lower() for line in (GLOSSARY.read_text(encoding="utf-8").splitlines() if GLOSSARY.exists() else [])
+             if line.lower().startswith("slop:") for x in line[5:].split(",") if x.strip()]
+    out, recent = [], []  # recent: (line number, crutch) inside the window
+    flagged = {}  # crutch -> last line number already reported, so one run of repeats is one warning
+    for n, (eid, en) in enumerate(rows):
+        low = " ".join(TOKEN.sub(" ", en.replace(NEWLINE, " ")).split()).lower()
+        out += [(eid, f"slop phrase {p!r}") for p in SLOP + extra if p in low]
+        recent = [(m, c) for m, c in recent if m > n - CRUTCH_WINDOW]
+        for c in CRUTCHES:
+            if c in low:
+                recent.append((n, c))
+                count = sum(1 for _, x in recent if x == c)
+                if count > CRUTCH_MAX and flagged.get(c, -CRUTCH_WINDOW) <= n - CRUTCH_WINDOW:
+                    out.append((eid, f"crutch {c!r} {count}x in {CRUTCH_WINDOW} lines"))
+                    flagged[c] = n
+    return out
+
+
+def print_warnings(rows):
+    warn = slop_warnings(rows)
+    if warn:
+        print(f"{len(warn)} style warnings (not failures; fix the ones a reader would notice):")
+        print("\n".join(f"  {i}: {w}" for i, w in warn[:100]))
 
 
 def problems(entry, en, terms):
@@ -399,6 +435,7 @@ def check_all(entries, terms, strict):
                 if needs_english(e) and i not in keep and e["id"] not in keep]
     print(f"{len(entries)} entries, {len(bad)} problems")
     print("\n".join(bad[:200]))
+    print_warnings([(i, e["en"]) for i, e in entries.items() if e.get("en")])
     return 1 if bad else 0
 
 
@@ -547,6 +584,7 @@ def main(argv):
         print(f"{batch}: " + ("OK" if not bad else f"{len(bad)} problems"))
         for line in bad:
             print("  " + line)
+        print_warnings(list(rows.items()))
         if cmd == "merge" and not bad:
             merge(rows, overwrite)
     return 1 if failed else 0
@@ -586,6 +624,10 @@ def _selftest():
         except SystemExit:
             pass
         assert main(["merge", "b001", "--overwrite"]) == 0 and index()["a"]["en"] == "Min arrived"
+        rows = [(str(n), "Honestly, fine." if n % 10 == 0 else "Fine.") for n in range(60)] + [("x", "A wave of dread.")]
+        assert [w for _, w in slop_warnings(rows)] == ["crutch 'honestly,' 4x in 100 lines", "slop phrase 'a wave of'"]
+        GLOSSARY.write_text(GLOSSARY.read_text(encoding="utf-8") + "Slop: by the gods\n", encoding="utf-8")
+        assert slop_warnings([("y", "By the gods!")]) == [("y", "slop phrase 'by the gods'")]
     print("selftest ok")
 
 
