@@ -1,6 +1,9 @@
 """Translation batches (docs/translator-brief.md): split untranslated text, check translator output, merge it back.
 
     python -X utf8 tools/batches.py split [--size 3500]   work/tl/bNNN.tsv and build/terms_bNNN.txt for untranslated JP
+    python -X utf8 tools/batches.py context bNNN ... [--last 8]   build/context_bNNN.txt: the last translated lines
+                                                          before the batch and voice rows of its speakers; split
+                                                          writes it, rerun once the batch before is merged
     python -X utf8 tools/batches.py check [bNNN ...]      a batch's output; with no batch, all shipped English
     python -X utf8 tools/batches.py merge bNNN ... [--overwrite]   check, then write the English into script/
     python -X utf8 tools/batches.py fix FILE [--dry]      review fixes, id<TAB>English rows from any batches: check,
@@ -31,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TL = ROOT / "work/tl"
 SCRIPT = ROOT / "script"
 GLOSSARY = ROOT / "glossary.md"
+STYLE = ROOT / "docs/style-reference.md"
 MAX_ENTRIES = 150
 STUB = 6  # a multi-line entry's last line shorter than this is an orphaned word
 JAPANESE = re.compile(r"[぀-ヿ一-鿿]")
@@ -331,7 +335,27 @@ def split(size):
         used = [(j, ens[0]) for jpl, ens, _ in terms for j in jpl if has_term(jps, j)]
         (ROOT / f"build/terms_{name}.txt").write_text("".join(f"{j}\t{e}\n" for j, e in used)
                                                       or "(no glossary terms in this batch)\n", encoding="utf-8", newline="\n")
+        context(name)
     print(f"{len(batches)} new batches in {TL}, {len(taken)} ids already batched")
+
+
+def context(name, last=8):
+    """build/context_<name>.txt: the `last` lines with English (script, or any batch output) just before the batch's
+    first line in script order, and the docs/style-reference.md table rows naming a speaker in the batch."""
+    rows = read_tsv(TL / f"{name}.tsv")
+    done = {k: v for p in existing() for k, v in read_out(p.stem)}
+    order = [e for _, _, entries in docs() for e in entries]
+    first = next((n for n, e in enumerate(order) if entry_key(e) == rows[0][0]), 0)
+    before = [(e, done.get(entry_key(e)) or e.get("en")) for e in order[:first]]
+    before = [(e, en) for e, en in before if en][-last:]
+    speakers = {r[1] for r in rows if len(r) > 1 and r[1]}
+    table = [line for line in (STYLE.read_text(encoding="utf-8").splitlines() if STYLE.exists() else []) if line.startswith("|")]
+    voices = table[:2] + [line for line in table[2:] if any(s in line.split("|")[1] for s in speakers)] if speakers else []
+    text = ["## Lines just before this batch (already translated; continue from them)"]
+    text += [f"{entry_key(e)} | {e.get('speaker', '')} | {e['jp']}\n   {en}" for e, en in before] or ["(none)"]
+    text += ["", "## Voices of this batch's speakers (docs/style-reference.md)"] + (voices[2:] and voices or ["(none)"])
+    (ROOT / "build").mkdir(exist_ok=True)
+    (ROOT / f"build/context_{name}.txt").write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
 
 
 def read_out(batch):
@@ -506,6 +530,11 @@ def main(argv):
     cmd, args = argv[0], list(argv[1:])
     if cmd == "split":
         return split(int(args[args.index("--size") + 1]) if "--size" in args else 3500)
+    if cmd == "context":
+        last = int(opt(args, "--last", 8))
+        for name in args or sys.exit(__doc__):
+            context(name, last)
+        return 0
     if cmd == "terms":
         return terms()
     if cmd == "fit":
@@ -554,10 +583,10 @@ def main(argv):
 
 def _selftest():
     import tempfile
-    global ROOT, TL, SCRIPT, GLOSSARY
+    global ROOT, TL, SCRIPT, GLOSSARY, STYLE
     with tempfile.TemporaryDirectory() as d:
         ROOT = Path(d)
-        TL, SCRIPT, GLOSSARY = ROOT / "work/tl", ROOT / "script", ROOT / "glossary.md"
+        TL, SCRIPT, GLOSSARY, STYLE = ROOT / "work/tl", ROOT / "script", ROOT / "glossary.md", ROOT / "docs/style-reference.md"
         SCRIPT.mkdir()
         GLOSSARY.write_text("| JP | EN | max | notes | Avoid |\n|---|---|---|---|---|\n| ミン | Min | | | Mynn, Minn |\n", encoding="utf-8")
         script = [{"id": "a", "jp": "ミンが来た[n]", "en": "", "max": 20}, {"id": "b", "jp": "タイミング", "en": ""},
@@ -566,6 +595,7 @@ def _selftest():
         assert main(["split"]) is None
         assert [r[0] for r in read_tsv(TL / "b001.tsv")] == ["a", "b", "d"]  # c has no JP
         assert "ミン\tMin" in (ROOT / "build/terms_b001.txt").read_text(encoding="utf-8")
+        assert "(none)" in (ROOT / "build/context_b001.txt").read_text(encoding="utf-8")
         split(3500)
         assert len(existing()) == 1  # a repeat run makes no duplicate batch
         out = TL / "b001.out.tsv"
@@ -586,6 +616,12 @@ def _selftest():
         except SystemExit:
             pass
         assert main(["merge", "b001", "--overwrite"]) == 0 and index()["a"]["en"] == "Min arrived"
+        (ROOT / "docs").mkdir()
+        (ROOT / "docs/style-reference.md").write_text("| Speaker | voice |\n|---|---|\n| Aki | blunt |\n| Bo | shy |\n", encoding="utf-8")
+        (SCRIPT / "t.json").write_text(json.dumps([{"id": "e", "jp": "アキだ", "en": "", "speaker": "Aki"}]), encoding="utf-8")
+        split(3500)
+        ctx = (ROOT / "build/context_b002.txt").read_text(encoding="utf-8")
+        assert "Min arrived" in ctx and "No. [var]" in ctx and "| Aki |" in ctx and "Bo" not in ctx, ctx
     print("selftest ok")
 
 

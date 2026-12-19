@@ -7,6 +7,8 @@ Read files over ~4 KB in parts (Read with offset/limit); a whole read of a big f
 ## Read first
 1. `docs/style-reference.md` - character voices and approved example pairs. Match this voice.
 2. `build/terms_<batch>.txt` - binding glossary rows for this batch (full table in `glossary.md` if you need more).
+   `build/context_<batch>.txt` - the translated lines just before your batch (continue from them: same names, tone,
+   running jokes) and the voice rows of your speakers.
 3. `docs/synopsis.md` - plot, routes, who is who and the late reveals. Don't give a reveal away early; keep early lines consistent with what comes later.
 
 ## Input: `work/tl/<batch>.tsv`
