@@ -96,4 +96,4 @@ Merge `NEW TERM` reports between waves and put every term in a table row, so `ch
 ## Models
 
 - Avoid the smallest models for anything that writes escapes; they mangled them.
-- With many batches, pilot a cheaper model on 3 batches and review them before committing the rest to it.
+- With many batches, pilot a cheaper model on 3 batches and review them before committing the rest to it. Judge the pilot blinded: `$SKILL/scripts/ab.py ballot` the same batches from both arms (cheap vs current, or prompt change vs not), give `ballot.md` to a judge (subagent or `review_agent.py`), `ab.py score` it. Arms that tie on most scenes: take the cheaper one. ~7k input tokens per judge for 10 scenes of 12 lines.

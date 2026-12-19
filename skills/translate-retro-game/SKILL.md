@@ -108,6 +108,7 @@ When the user reports an in-game bug, reproduce it with `emu.py` first: from the
 | `textcover.py` | Strings no warp or tour reached (`emulator-qa.md` §Text coverage) |
 | `qa_gate.py` | Visual-QA and story-pass gate: manifest, reviewer chunks, verdicts, `scope` for re-tours, `--polish`. The guard blocks `gh release create` while it fails |
 | `review_agent.py` | One read-only review by the review agent when there are no subagents |
+| `ab.py` | Blinded A/B of two translations of the same batches (model pilot, prompt change) |
 | `vqa.py` | Visual-QA verdicts for `qa_gate.py` chunks through the review agent: batched, parallel, EN\|JP pairs. The controller reads verdicts, not sheets |
 | `jp_left.py` | Japanese left in the build (`--slots`, `--gba-ptrs`), or drawn at run time (`--log`) |
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
