@@ -6,7 +6,8 @@
                   [--emu EXE] [--bios BIN] [--debugger] [--timeout SEC] [--stall SEC] [--sheet] [--smoke]
 
 System from the ROM extension:
-  .sfc/.smc          -> Mesen (MesenCE or Mesen2; --testRunner, no window)
+  .sfc/.smc          -> Mesen: mesen-headless beside Mesen.exe when there (QA fork; no .NET, no threads, no debugger
+                        unless --script/--var; ~40% less CPU, 11 MB vs ~85 MB), else Mesen.exe --testRunner
   .gba               -> Mesen (needs <Mesen dir>/Firmware/gba_bios.bin: fetch_emu.py gba-bios)
   .nds               -> DeSmuME. QA fork (has --headless): no window, own ini per run, PNG shots, path states,
                         exec hooks under JIT. Stock: window opens, Lua via lua51.dll beside the exe, shared
@@ -137,13 +138,14 @@ def mesen_state(exe, state, out):
     return fixed
 
 
-def mesen_cleanup(exe, sav, out):
+def mesen_cleanup(exe, sav, out, runtime=True):
     """After a Mesen run: keep the battery save as DIR/<rom>.srm, delete the run's saves-* folder (one was left per
     run, and play.py steps all run in one DIR) and its private Mesen (nothing reads it after the run)."""
     if os.path.exists(sav):
         shutil.copy(sav, os.path.join(out, os.path.basename(sav)))
     shutil.rmtree(os.path.dirname(sav), ignore_errors=True)
-    remove_runtime(os.path.dirname(exe))
+    if runtime:
+        remove_runtime(os.path.dirname(exe))
 
 
 def remove_runtime(runtime):
@@ -274,6 +276,9 @@ def kill_with_us(pid):
 
 
 # Windows: emulators run uncapped, so at normal priority parallel runs starved the desktop (slow typing)
+HEADLESS = "mesen-headless" + (".exe" if os.name == "nt" else "")
+
+
 LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
@@ -423,6 +428,10 @@ def run(a):
         sys.exit(f"{exe}: DeSmuME under the system temp dir switches to a per-user settings path and crashes at "
                  "start; keep the game repo (or --emu) outside it")
     mesen = os.path.basename(exe).lower().startswith("mesen")
+    if mesen and not a.emu and os.path.isfile(os.path.join(os.path.dirname(exe), HEADLESS)):
+        exe = os.path.join(os.path.dirname(exe), HEADLESS)
+    headless = os.path.basename(exe).lower() == HEADLESS
+    native = headless and not (a.script or a.var)  # Lua needs the debugger: --script/--var runs mesen_lib.lua instead
     if mesen and system == "gba" and not os.path.exists(os.path.join(os.path.dirname(exe), "Firmware", "gba_bios.bin")):
         sys.exit("Mesen has no built-in GBA BIOS (games boot black): run scripts/fetch_emu.py gba-bios "
                  f"(or put a dump at {os.path.join(os.path.dirname(exe), 'Firmware', 'gba_bios.bin')})")
@@ -458,7 +467,7 @@ def run(a):
         g["ROUTE_STEPS"] = route and read_route(route)
     else:
         g["ROUTE"] = route
-    if mesen and a.state_in:
+    if mesen and a.state_in and not headless:  # mesen-headless loads it itself, between frames (--state-in)
         g["STATE_IN"] = mesen_state(exe, os.path.abspath(a.state_in), out)
     if system == "psx" or dsfork:
         g["STATE_IN"] = a.state_in and os.path.abspath(a.state_in)
@@ -501,7 +510,7 @@ def run(a):
     cwd = None
     sav = None
     if mesen:
-        exe, saves = mesen_run(exe, out)
+        exe, saves = (exe, tempfile.mkdtemp(prefix="saves-", dir=out)) if headless else mesen_run(exe, out)
         sav = os.path.join(saves, stem + (".sav" if system == "gba" else ".srm"))
     if a.sav:  # fresh copy per run: the game writes to the copy, never to the user's file
         dest = {"gba": os.path.join(out, stem + ".sav"), "nds": os.path.join(out, stem + ".dsv"),
@@ -514,7 +523,15 @@ def run(a):
     if system == "psx" and not sav and os.path.isfile(portable):  # guardian: parallel runs raced on the shared card
         sav = os.path.join(out, "memcard1.mcd")
         shutil.copy(portable, sav)
-    if mesen:
+    if headless:  # native: the same run as mesen_lib.lua's driver, in the host
+        opts = {"route": route, "frames": a.frames, "shot-every": a.shot_every, "shots": a.shots,
+                "state-out": g.get("STATE_OUT"), "state-every": a.state_every, "mash": a.mash, "mash-hold": g["MASH_HOLD"],
+                "mash-key": g["MASH_KEY"]} if native else {"lua": lua}
+        opts["state-in"] = a.state_in and os.path.abspath(a.state_in)
+        cmd = [exe, rom, "--out", out, "--saves", saves, "--timeout", str(a.timeout)]
+        cmd += [x for k, v in opts.items() if v for x in (f"--{k}", str(v))]
+        cwd = os.path.dirname(exe)
+    elif mesen:
         cmd = [exe, "--testRunner", f"--timeout={a.timeout}", rom, lua]
     elif dsfork:  # own ini per run: nothing shared to restore, parallel runs are fine
         ini = os.path.join(out, "desmume.ini")
@@ -569,7 +586,7 @@ def run(a):
     finally:
         slot.close()
         if mesen:
-            mesen_cleanup(exe, sav, out)
+            mesen_cleanup(exe, sav, out, runtime=not headless)
         if restore:
             time.sleep(0.5)
         for path, old in restore:

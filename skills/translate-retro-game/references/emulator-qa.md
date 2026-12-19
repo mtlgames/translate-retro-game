@@ -59,6 +59,7 @@ A project `tools/tour.py` forces every screen of every case, then **reads the te
 
 Measured on a 20-thread machine, 12 viewer blocks (cold boot per block), unthrottled DeSmuME:
 - Emulator count is the lever: 3 parallel took 1988 s, 10 took 1202 s. Time is spent inside the emulator, so a faster launcher script (Rust, etc.) gains nothing.
+- SNES/GBA: `mesen-headless` (beside Mesen.exe) halved an 8-parallel tour block (52 s to 26 s, 831 MB to 237 MB). `--script`/`--var` runs start Mesen's debugger for the Lua hooks and cost ~10-45% more CPU than plain route runs: keep probes off tour runs that only need shots.
 - An adaptive count (ramp up while CPU is idle, back off when busy) took 1295 s: no better than a fixed 8-10. Don't build one.
 - Frameskip changed neither the shots (byte-identical) nor the time. Don't bother.
 - Past ~10 parallel emulators some runs hang. Give every block a timeout and one automatic retry of just that block, and make a hung emulator's log and dir safe to delete (kill it first; Windows holds the log open).

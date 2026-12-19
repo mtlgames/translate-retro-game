@@ -206,6 +206,33 @@ class Gotchas(unittest.TestCase):
             self.assertIn(f'MESEN_HOME = "{exe.parent.as_posix()}/"', lua)
             self.assertIn("if MESEN_HOME then", lua)  # mesen_lib maps relative dofile/io paths onto it
 
+    def test_mesen_headless_beside_mesen_runs_native_unless_lua(self):
+        with tempfile.TemporaryDirectory() as d:
+            mesen = Path(d, "tools/mesen")
+            mesen.mkdir(parents=True)
+            (mesen / "Mesen.exe").write_bytes(b"fixture")
+            (mesen / emu.HEADLESS).write_bytes(b"fixture")
+            Path(d, "game.sfc").write_bytes(bytes(1024))
+            Path(d, "s.mss").write_bytes(b"MSS")
+            Path(d, "probe.lua").write_text("-- probe\n")
+            cmds, cwd = [], os.getcwd()
+            try:
+                os.chdir(d)
+                for extra in ([], ["--script", "probe.lua"]):
+                    with patch.object(emu.subprocess, "Popen", side_effect=lambda c, **k: cmds.append(c) or 1 / 0), \
+                            self.assertRaises(ZeroDivisionError):
+                        emu.main(["game.sfc", "--out", "out", "--route-str", "5 a", "--state-in", "s.mss", *extra])
+            finally:
+                os.chdir(cwd)
+            native, lua = cmds
+            self.assertEqual(Path(native[0]).name, emu.HEADLESS)
+            self.assertIn("--route", native)
+            self.assertNotIn("--lua", native)
+            self.assertIn("--lua", lua)
+            for c in cmds:  # loaded by the host between frames, not by mesen_lib
+                self.assertEqual(c[c.index("--state-in") + 1], os.path.abspath(Path(d, "s.mss")))
+            self.assertNotIn("STATE_IN =", Path(d, "out/_run.lua").read_text(encoding="utf-8"))
+
     def test_batches_unique_keys_partial_merge_and_wrapped_terms(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
