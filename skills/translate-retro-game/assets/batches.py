@@ -1,7 +1,9 @@
 """Translation batches (docs/translator-brief.md): split untranslated text, check translator output, merge it back.
 
     python -X utf8 tools/batches.py split [--size 3500]   work/tl/bNNN.tsv and build/terms_bNNN.txt for untranslated JP
-    python -X utf8 tools/batches.py check [bNNN ...]      a batch's output; with no batch, all shipped English
+    python -X utf8 tools/batches.py check [bNNN ...] [--overflow-out FILE]   a batch's output; with no batch, all
+                                                          shipped English; FILE: only the lines over their box, for
+                                                          a fit agent to shorten and `fix` to apply
     python -X utf8 tools/batches.py merge bNNN ... [--overwrite]   check, then write the English into script/
     python -X utf8 tools/batches.py fix FILE [--dry]      review fixes, id<TAB>English rows from any batches: check,
                                                           then overwrite (--dry: check only)
@@ -402,6 +404,15 @@ def check_all(entries, terms, strict):
     return 1 if bad else 0
 
 
+def overflow(path, rows, entries):
+    """id, limit, problem, JP, English for each line over its box: the fit agent's whole input, nothing that fits."""
+    out = [f"{i}\t{limit_label(entries[i])}\t{'; '.join(w)}\t{entries[i]['jp']}\t{en}" for i, en in rows
+           if i in entries and en and (w := width_problems(entries[i], en))]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(r + "\n" for r in out), encoding="utf-8", newline="\n")
+    print(f"{len(out)} lines over their box to {path}")
+
+
 def pairs(names, out, lang2=None):
     """Reviewer pairs file: `>> id | JP` / EN for each batch entry, neighbours within 2 lines as context."""
     want, new = set(), {}
@@ -534,8 +545,12 @@ def main(argv):
             merge(dict(rows), True)
         return 1 if bad else 0
     overwrite = "--overwrite" in args
+    over = opt(args, "--overflow-out")
     names = [a for a in args if a != "--overwrite"]
     entries, terms_ = index(), glossary()
+    if over:
+        overflow(ROOT / over, [r for b in names for r in read_out(b)] if names else
+                 [(i, e.get("en", "")) for i, e in entries.items()], entries)
     if cmd == "lint" or cmd == "check" and not names:
         return check_all(entries, terms_, cmd == "lint")
     if cmd not in ("check", "merge") or not names:
@@ -579,6 +594,11 @@ def _selftest():
         out.write_text("a\tMin came\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         assert main(["merge", "b001"]) == 0 and index()["b"]["en"] == "The timing" and "status" not in index()["b"]
         assert main(["check"]) == 0
+        assert main(["check", "--overflow-out", "work/over.tsv"]) == 0 and not (ROOT / "work/over.tsv").read_text()
+        out.write_text("a\tMin came\nb\tThe timing\nd\tNumber [var] of many\n", encoding="utf-8")
+        assert main(["check", "b001", "--overflow-out", "work/over.tsv"]) == 1
+        assert (ROOT / "work/over.tsv").read_text(encoding="utf-8").startswith("d\t8\tover the 8 limit\t")
+        out.write_text("a\tMin came\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         out.write_text("a\tMin arrived\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         try:
             main(["merge", "b001"])
