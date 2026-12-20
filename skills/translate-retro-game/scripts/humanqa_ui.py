@@ -186,20 +186,25 @@ def make_handler(inbox, session, opts):
                 return self.json({"error": f"no report {n}"}, 404)
             r = hq.load_report(inbox, n)
             act, note = b.get("action"), str(b.get("note") or "").strip()
+            rule = {"rule": True} if b.get("rule") is True and act in ("reject", "note") and note else {}
             if act == "verify":
                 hq.add_history(r, "verified", note, by="user")
                 hq.snapshot_accepted(inbox, r)
             elif act == "reject":
                 if not note:
                     return self.json({"error": "say what is still wrong"}, 400)
-                hq.add_history(r, "open", note, by="user")
+                hq.add_history(r, "open", note, by="user", **rule)
             elif act == "reopen":
                 hq.add_history(r, "open", note, by="user")
             elif act == "wontfix":
                 hq.add_history(r, "wontfix", note, by="user")
             elif act == "note":
                 r["note"] = note
-                hq.add_history(r, None, f"note: {note}", by="user")
+                if rule:
+                    r["note_rule"] = True
+                else:
+                    r.pop("note_rule", None)
+                hq.add_history(r, None, f"note: {note}", by="user", **rule)
             elif act == "box":
                 box = b.get("box")
                 if box is not None and not (isinstance(box, list) and len(box) == 4

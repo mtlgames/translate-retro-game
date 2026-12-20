@@ -10,6 +10,10 @@
     python -X utf8 humanqa.py repro N [--rom NEW.sfc]  replay the report headless; compare with what the player saw
     python -X utf8 humanqa.py status N open|fixing|fixed|verified|wontfix|dup [--note TEXT] [--by agent|user]
     python -X utf8 humanqa.py regress --rom NEW.sfc  verified reports replayed on a build vs their accepted frames
+    python -X utf8 humanqa.py rulings [--check]       the user's wording notes with no ruling yet; --check: script
+                                                      lines breaking a glossary Phrasing rule (exit 1)
+    python -X utf8 humanqa.py rule N "RULE" [--avoid PHRASE --prefer PHRASE] | --none
+                                                      record a note as a rule: glossary.md + docs/decisions.md
     python -X utf8 humanqa.py serve [--orca] [--strings build/strings.tsv] [--rom BUILD] [--port 8765] [--play-arg=--strings=build/strings.tsv]..
                                     the Orca tab (humanqa_ui.py): sessions, report feed, before/after, accept or
                                     send back; each user action lands in history (by=user) and watch prints it
@@ -34,7 +38,7 @@ addresses: pass the project's text hook with --hook (its globals with --var; no 
 the emulator is in the background (the note window has focus). Keep the Lua script window open: closing it stops
 capture. The session's save is kept in INBOX/_run/<session>/: continue with --sav.
 """
-import argparse, csv, glob, hashlib, json, os, shutil, subprocess, sys, time
+import argparse, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -112,6 +116,19 @@ def script_rows(script_dir, ids):
     found = {}
     if not ids:
         return found
+    for i, row in iter_script_rows(script_dir):
+        if i in ids:
+            found.setdefault(i, []).append(row)
+    return found
+
+
+def en_of(row):
+    return next((str(v) for k, v in row.items() if k.lower() in ("en", "english", "text_en", "tl")), "")
+
+
+def iter_script_rows(script_dir):
+    """(id, {column: value, "_file": path}) for every row of script/**/*.tsv|csv (first or 'id' column) and every
+    JSON object with an "id", at any depth."""
     for path in sorted(glob.glob(os.path.join(script_dir, "**", "*.tsv"), recursive=True)
                        + glob.glob(os.path.join(script_dir, "**", "*.csv"), recursive=True)):
         try:
@@ -124,27 +141,26 @@ def script_rows(script_dir, ids):
         head = rows[0]
         col = next((i for i, h in enumerate(head) if h.strip().lower() == "id"), 0)
         for r in rows[1:]:
-            if len(r) > col and r[col] in ids:
+            if len(r) > col:
                 row = {head[i] if i < len(head) and head[i] else f"c{i}": v for i, v in enumerate(r)}
                 row["_file"] = os.path.relpath(path).replace("\\", "/")
-                found.setdefault(r[col], []).append(row)
+                yield r[col], row
     for path in sorted(glob.glob(os.path.join(script_dir, "**", "*.json"), recursive=True)):
         try:
             doc = json.load(open(path, encoding="utf-8-sig"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         stack = [doc]
-        while stack:  # any object with an "id" in ids, at any depth
+        while stack:  # any object with an "id", at any depth
             o = stack.pop()
             if isinstance(o, dict):
-                if o.get("id") in ids:
+                if isinstance(o.get("id"), (str, int)):
                     row = {k: v for k, v in o.items() if isinstance(v, (str, int, float))}
                     row["_file"] = os.path.relpath(path).replace("\\", "/")
-                    found.setdefault(o["id"], []).append(row)
+                    yield o["id"], row
                 stack.extend(o.values())
             elif isinstance(o, list):
                 stack.extend(o)
-    return found
 
 
 def resolve_text(text_file, strings, frame, script_dir, mask=NOMASK, limit=8):
@@ -593,8 +609,10 @@ def user_events(r):
     yield (r["n"], -1), "REPORT " + summary(r)
     for i, h in enumerate(r.get("history") or []):
         if h.get("by") == "user":
-            what = {"open": "REOPENED", "verified": "VERIFIED"}.get(h["status"], "USER")
-            yield (r["n"], i), f"{what} {r['n']:03d} [{r['status']}] {h.get('note') or ''}".rstrip()
+            edit = (h.get("note") or "").startswith(("note: ", "box ", "box cleared"))  # status unchanged by these
+            what = "USER" if edit else {"open": "REOPENED", "verified": "VERIFIED"}.get(h["status"], "USER")
+            rule = f"  RULE: the user wants this game-wide (humanqa.py rule {r['n']})" if h.get("rule") else ""
+            yield (r["n"], i), f"{what} {r['n']:03d} [{r['status']}] {h.get('note') or ''}".rstrip() + rule
 
 
 def cmd_watch(a):
@@ -751,6 +769,206 @@ def cmd_regress(a):
     return 1 if changed or failed else 0
 
 
+# --- Preference learning: the user's wording notes become glossary rules that later batches are checked against ---
+# A note "reads" as wording feedback on these words; the agent reads every candidate and decides (rule or --none).
+WORDING = re.compile(r"\b(awkward|stiff|clunky|wordy|wording|words?|phras\w*|sounds?|reads?|tone|formal|casual|"
+                     r"polite|rude|calls?|called|names?|say|says|should be|instead|rather|prefer|don'?t use|never|"
+                     r"always|literal|unnatural|robotic|old[- ]fashioned|archaic|slang|voice|register|weird|cringe)\b"
+                     r"|->|→|\"[^\"]+\"|“[^”]+”", re.I)
+PHRASING = "## Phrasing (from play)"
+PHRASING_TABLE = ("Enforced on every English line by `tools/batches.py check` (Avoid column) and "
+                  "`humanqa.py rulings --check`. Separate alternate forms with `/`.\n\n"
+                  "| Avoid | Prefer | why | from |\n|---|---|---|---|")
+
+
+def feedback(r):
+    """(key, text, rule_asked) per thing the user wrote about this report: the note as it stands (its key changes
+    when they edit it), then each still-wrong / verify / reopen reason from the tab."""
+    if r.get("note"):
+        yield "note:" + hashlib.sha1(r["note"].encode("utf-8")).hexdigest()[:10], r["note"], bool(r.get("note_rule"))
+    for i, h in enumerate(r.get("history") or []):
+        if h.get("by") == "user" and h.get("note") and not h["note"].startswith(("note: ", "box ")):
+            yield f"h{i}", h["note"], bool(h.get("rule"))
+
+
+def candidates(r):
+    """The user's feedback on r that reads as a wording preference (or they asked for a rule) and has no ruling."""
+    done = {k for x in r.get("rulings") or [] for k in x.get("keys", [])}
+    return [(k, t, ask) for k, t, ask in feedback(r) if k not in done and (ask or WORDING.search(t))]
+
+
+def _cell(s):
+    return " ".join(str(s or "").replace("|", "/").split())
+
+
+def _insert_section(text, head, body, before=("## Decisions from earlier batches",)):
+    """Add '## head' + body before the first of `before` sections, else at the end."""
+    block = f"{head}\n{body}\n\n"
+    for b in before:
+        i = text.find("\n" + b)
+        if i >= 0:
+            return text[:i + 1] + block + text[i + 1:]
+    return text.rstrip("\n") + "\n\n" + block
+
+
+def _section_end(lines, start):
+    """Index after the last non-blank line of the section starting at lines[start]."""
+    end = start + 1
+    for j in range(start + 1, len(lines)):
+        if lines[j].startswith("## "):
+            break
+        if lines[j].strip():
+            end = j + 1
+    return end
+
+
+def add_phrasing(gloss, avoid, prefer, why, src):
+    text = open(gloss, encoding="utf-8").read() if os.path.exists(gloss) else ""
+    if PHRASING not in text:
+        text = _insert_section(text, PHRASING, PHRASING_TABLE)
+    lines = text.split("\n")
+    start = lines.index(PHRASING)
+    end = _section_end(lines, start)
+    lines.insert(end, f"| {_cell(avoid)} | {_cell(prefer)} | {_cell(why)} | {_cell(src)} |")
+    open(gloss, "w", encoding="utf-8", newline="\n").write("\n".join(lines))
+
+
+def add_style_rule(gloss, rule):
+    text = open(gloss, encoding="utf-8").read() if os.path.exists(gloss) else ""
+    if "\n## Style rules" not in "\n" + text:
+        text = _insert_section(text, "## Style rules", "", before=("## Characters", "## Decisions from earlier batches"))
+    lines = text.split("\n")
+    start = lines.index("## Style rules")
+    end = start + 1  # after the section's last bullet (its table intro paragraph stays below)
+    for j in range(start + 1, len(lines)):
+        if lines[j].startswith("## "):
+            break
+        if lines[j].startswith(("- ", "  ")):
+            end = j + 1
+    lines.insert(end, f"- {rule}")
+    open(gloss, "w", encoding="utf-8", newline="\n").write("\n".join(lines))
+
+
+def add_decision(path, entry):
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else "# Decisions\n"
+    head = "## Wording rulings from human QA"
+    if head not in text:
+        text = text.rstrip("\n") + f"\n\n{head}\n"
+    lines = text.rstrip("\n").split("\n")
+    lines.insert(_section_end(lines, lines.index(head)), f"- {entry}")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    open(path, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+
+
+def phrasing_rules(gloss):
+    """[(avoid forms, prefer, why, from)] from glossary.md's Phrasing table."""
+    out, inside = [], False
+    if not os.path.exists(gloss):
+        return out
+    for line in open(gloss, encoding="utf-8").read().splitlines():
+        if line.startswith("## "):
+            inside = line.strip() == PHRASING
+        elif inside and line.startswith("|"):
+            c = [x.strip() for x in line.strip().strip("|").split("|")] + ["", "", ""]
+            if c[0] and c[0] != "Avoid" and not set(c[0]) <= set("-: "):
+                out.append(([f.strip() for f in c[0].split("/") if f.strip()], c[1], c[2], c[3]))
+    return out
+
+
+def phrase_hit(form, en):
+    return re.search(rf"(?<!\w){re.escape(form)}(?!\w)", en, re.I)
+
+
+def cmd_rulings(a):
+    if a.check:
+        rules = phrasing_rules(a.glossary)
+        if not rules:
+            print(f"no Phrasing rules in {a.glossary}")
+            return 0
+        hits = 0
+        for sid, row in iter_script_rows(a.script_dir):
+            en = en_of(row)
+            for forms, prefer, _, src in rules:
+                for f in forms:
+                    if en and phrase_hit(f, en):
+                        hits += 1
+                        print(f"{row['_file']}  {sid}  avoid {f!r}" + (f" (prefer {prefer!r})" if prefer else "")
+                              + (f" [{src}]" if src else "") + f"\n    {en[:160]}")
+        print(f"{hits} line(s) break a Phrasing rule" if hits else f"clean: {len(rules)} Phrasing rule(s)")
+        return 1 if hits else 0
+    inbox = os.path.abspath(a.inbox)
+    n = 0
+    for r in reports(inbox):
+        cs = candidates(r)
+        if not cs:
+            continue
+        n += 1
+        print(f"{r['n']:03d} [{r['status']}]")
+        for _, t, ask in cs:
+            print(f"  user: {t!r}" + ("   <- asked to apply this game-wide" if ask else ""))
+        top = (r.get("text") or [None])[0]
+        if top:
+            then = en_of((top.get("rows") or [{}])[0])
+            now_rows = script_rows(r.get("script_dir") or a.script_dir, {top["id"]}).get(top["id"]) or [{}]
+            now = en_of(now_rows[0])
+            print(f"  {top['id']}  then: {then!r}" + (f"\n  {' ' * len(top['id'])}  now:  {now!r}" if now != then else
+                                                     "  (unchanged)"))
+        for f in r.get("repros") or []:
+            if not f["same"]:
+                print(f"  fix compare: {os.path.join(report_dir(inbox, r['n']), f['compare'])}")
+                break
+    if not n:
+        print("no wording feedback without a ruling")
+    else:
+        print("\nPer report: humanqa.py rule N \"the general rule\" [--avoid PHRASE --prefer PHRASE], or "
+              "rule N --none when it was a one-off fix. A name goes in the glossary's tables by hand (then --none).")
+    return 0
+
+
+def cmd_rule(a):
+    inbox = os.path.abspath(a.inbox)
+    r = load_report(inbox, a.n)
+    cs = candidates(r)
+    keys = [k for k, _, _ in cs] or [k for k, _, _ in feedback(r)]
+    said = "; ".join(f"“{t}”" for _, t, _ in cs) or "; ".join(f"“{t}”" for _, t, _ in feedback(r)) or "(no note)"
+    entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "keys": keys}
+    if a.none:
+        entry["none"] = True
+        r.setdefault("rulings", []).append(entry)
+        save_report(inbox, r)
+        print(f"{a.n:03d}: no general rule (one-off fix)")
+        return 0
+    if not (a.rule or a.avoid):
+        sys.exit("rule N needs the rule text, --avoid PHRASE, or --none")
+    if a.prefer and not a.avoid:
+        sys.exit("--prefer goes with --avoid")
+    src = f"human QA {a.n:03d}, {time.strftime('%Y-%m-%d')}"
+    if a.avoid:
+        add_phrasing(a.glossary, a.avoid, a.prefer, a.rule or "", src)
+    else:
+        add_style_rule(a.glossary, f"{a.rule} ({src})")
+    what = a.rule or ""
+    if a.avoid:
+        what = (what.rstrip(". ") + ". " if what else "") + f"Avoid “{a.avoid}”" + (f", prefer “{a.prefer}”" if a.prefer else "")
+    what = what.strip()
+    what += "" if what.endswith((".", "!", "?")) else "."
+    add_decision(a.decisions, f"{time.strftime('%Y-%m-%d')} human QA {a.n:03d}: the user said {said}. Ruling: "
+                              f"{what} In {os.path.basename(a.glossary)} "
+                              f"({'Phrasing table' if a.avoid else 'Style rules'}).")
+    entry.update(rule=a.rule or "", avoid=a.avoid or "", prefer=a.prefer or "")
+    r.setdefault("rulings", []).append(entry)
+    add_history(r, None, "ruling recorded: " + what.strip())
+    save_report(inbox, r)
+    print(f"{a.n:03d}: ruling in {a.glossary} and {a.decisions}")
+    if a.avoid:  # what the rule catches in the script as it stands
+        hits = [(sid, row) for sid, row in iter_script_rows(a.script_dir)
+                if any(phrase_hit(f.strip(), en_of(row)) for f in a.avoid.split("/") if f.strip())]
+        for sid, row in hits[:20]:
+            print(f"  still in the script: {row['_file']}  {sid}  {en_of(row)[:120]}")
+        print(f"  {len(hits)} line(s) to fix: humanqa.py rulings --check" if hits else "  no line in the script uses it")
+    return 0
+
+
 def cmd_status(a):
     inbox = os.path.abspath(a.inbox)
     r = load_report(inbox, a.n)
@@ -807,6 +1025,21 @@ def main(argv=None):
     rg.add_argument("--rom", required=True)
     rg.add_argument("--emu")
     rg.add_argument("--inbox", default=argparse.SUPPRESS)
+    for name, hlp in (("rulings", "the user's wording notes with no ruling yet; --check: script lines that break one"),
+                      ("rule", "record a report's wording note as a glossary rule (Phrasing table or Style rules)")):
+        x = sub.add_parser(name, help=hlp)
+        if name == "rule":
+            x.add_argument("n", type=int)
+            x.add_argument("rule", nargs="?", help="the general rule, in a sentence")
+            x.add_argument("--avoid", help="phrase no English line may use (alternates with /): checked")
+            x.add_argument("--prefer", help="what to write instead")
+            x.add_argument("--none", action="store_true", help="a one-off fix, no general rule")
+            x.add_argument("--decisions", default=os.path.join("docs", "decisions.md"))
+        else:
+            x.add_argument("--check", action="store_true", help="script lines using a Phrasing Avoid form: exit 1")
+        x.add_argument("--glossary", default="glossary.md")
+        x.add_argument("--script-dir", default="script")
+        x.add_argument("--inbox", default=argparse.SUPPRESS)
     sv = sub.add_parser("serve", help="the Orca tab: report feed, before/after, accept or send back, play sessions")
     sv.add_argument("--rom", help="default build for 'Start session' (default: newest build/*.sfc)")
     sv.add_argument("--port", type=int, default=8765)
@@ -824,7 +1057,7 @@ def main(argv=None):
         import humanqa_ui
         return humanqa_ui.serve(a)
     return {"play": cmd_play, "watch": cmd_watch, "list": cmd_list, "show": cmd_show, "repro": cmd_repro,
-            "status": cmd_status, "regress": cmd_regress}[a.cmd](a)
+            "status": cmd_status, "regress": cmd_regress, "rulings": cmd_rulings, "rule": cmd_rule}[a.cmd](a)
 
 
 if __name__ == "__main__":

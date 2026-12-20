@@ -94,6 +94,70 @@ class Inbox(unittest.TestCase):
             self.assertIn("text b01", r.stdout)
 
 
+class Rulings(unittest.TestCase):
+    """Preference learning: the user's wording notes become glossary rules that check enforces."""
+    def test_note_to_rule_to_glossary_and_sweep(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "strings.tsv").write_text("b01\t84B930\n")
+            script = Path(d, "script")
+            script.mkdir()
+            Path(script, "a.tsv").write_text("id\tjp\ten\nb01\tよく来た\tThou art welcome\n"
+                                             "b02\tまた来い\tCome back, thou fool\n", encoding="utf-8")
+            gloss, dec = Path(d, "glossary.md"), Path(d, "docs", "decisions.md")
+            gloss.write_text((SCRIPTS.parent / "assets" / "glossary.md").read_text(encoding="utf-8"), encoding="utf-8")
+            ctx = {"rom": "t.sfc", "rom_sha1": "0" * 40, "strings": None, "ranges": None, "hooks": [], "vars": [],
+                   "table": humanqa.load_strings(str(Path(d, "strings.tsv"))), "script_dir": str(script),
+                   "no_prompt": True, "mask": humanqa.NOMASK}
+            inbox = os.path.join(d, "inbox")
+            r1 = humanqa.finalize(str(Inbox.stage(None, inbox, "s_f0000100", 100)), inbox, ctx)
+            r2 = humanqa.finalize(str(Inbox.stage(None, inbox, "s_f0000200", 200)), inbox, ctx)
+            for r, note in ((r1, "sounds archaic, nobody says thou"), (r2, "text runs off the box")):
+                r["note"] = note
+                humanqa.save_report(inbox, r)
+            self.assertEqual([len(humanqa.candidates(r)) for r in humanqa.reports(inbox)], [1, 0])  # overflow: no
+            Path(script, "a.tsv").write_text("id\tjp\ten\nb01\tよく来た\tYou are welcome\n"
+                                             "b02\tまた来い\tCome back, thou fool\n", encoding="utf-8")  # the fix
+            base = ["--inbox", inbox]
+            out = run(SCRIPTS / "humanqa.py", *base, "rulings", "--script-dir", script).stdout
+            self.assertIn("'sounds archaic, nobody says thou'", out)
+            self.assertIn("then: 'Thou art welcome'", out)
+            self.assertIn("now:  'You are welcome'", out)
+            files = ["--glossary", gloss, "--script-dir", script]
+            r = run(SCRIPTS / "humanqa.py", *base, "rule", "1", "Plain modern English: no archaic pronouns",
+                    "--avoid", "thou art/thou", "--prefer", "you", "--decisions", dec, *files)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("1 line(s) to fix", r.stdout)  # b02 still says thou
+            g = gloss.read_text(encoding="utf-8")
+            self.assertLess(g.index("## Phrasing (from play)"), g.index("## Decisions from earlier batches"))
+            self.assertIn("| thou art/thou | you | Plain modern English: no archaic pronouns | human QA 001", g)
+            self.assertIn("the user said “sounds archaic, nobody says thou”", dec.read_text(encoding="utf-8"))
+            self.assertEqual(humanqa.candidates(humanqa.load_report(inbox, 1)), [])  # handled
+            r = run(SCRIPTS / "humanqa.py", *base, "rulings", "--check", *files)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("b02  avoid 'thou'", r.stdout)
+            # a style rule (no phrase to check) lands after the Style rules bullets, above the tables' intro
+            r = run(SCRIPTS / "humanqa.py", *base, "rule", "2", "Keep menu labels to one word",
+                    "--decisions", dec, *files)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            g = gloss.read_text(encoding="utf-8").splitlines()
+            i = next(k for k, line in enumerate(g) if line.startswith("- Keep menu labels to one word (human QA 002"))
+            self.assertTrue(g[i - 1].startswith("- "))
+            self.assertLess(i, next(k for k, line in enumerate(g) if line.startswith("Tables below")))
+            self.assertEqual(len(dec.read_text(encoding="utf-8").splitlines()), 5)  # title, blank, head, 2 rulings
+            # the tab's "make this a rule" flag: a candidate even without wording words, and watch says RULE
+            rep = humanqa.load_report(inbox, 2)
+            humanqa.add_history(rep, "open", "the second line too", by="user", rule=True)
+            self.assertEqual([t for _, t, ask in humanqa.candidates(rep) if ask], ["the second line too"])
+            self.assertIn("RULE: the user wants this game-wide", list(humanqa.user_events(rep))[-1][1])
+            humanqa.add_history(rep, None, "note: edited", by="user")  # an edit on an open report: no REOPENED
+            self.assertTrue(list(humanqa.user_events(rep))[-1][1].startswith("USER 002"))
+            d1 = dec.read_text(encoding="utf-8")
+            self.assertIn("Ruling: Plain modern English: no archaic pronouns. Avoid “thou art/thou”, prefer “you”. In", d1)
+            self.assertIn("Ruling: Keep menu labels to one word. In", d1)
+            r = run(SCRIPTS / "humanqa.py", *base, "rule", "3", "--none")
+            self.assertNotEqual(r.returncode, 0)  # no report 3
+
+
 class Noting(unittest.TestCase):
     def test_report_waits_for_its_note_only_while_the_session_lives(self):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

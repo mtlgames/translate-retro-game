@@ -83,7 +83,7 @@ A report is a pointer, not a diagnosis:
 - Sort by cause before fixing: wording or tone (script edit), overflow or clipping (shorten, or the box's width rule:
   `boxes.py`), untranslated graphics (graphics pass), wrong or missing glyph (font/table), crash or softlock
   (engineering: replay it first). Several reports with the same cause get one fix.
-- A wording note is a ruling: record it in `docs/decisions.md` (or the glossary for a name) so later batches follow it.
+- A wording note is a ruling for the whole game, not only this line: see §Learn the user's wording preferences.
 
 ## Reproduce and verify
 
@@ -103,6 +103,32 @@ humanqa.py repro N --rom build/NEW.sfc   # same input on the fixed build: repro/
   check: never set `verified` yourself.
 - Ask the user to check a fix in place: `humanqa.py play build/NEW.sfc --report N` starts from that report's rewind
   state (it warns when the state comes from another build).
+
+## Learn the user's wording preferences
+
+Fixing the one line the user pointed at leaves every other line written the same way. Turn each wording note into a
+rule that later batches are checked against:
+
+```
+humanqa.py rulings                    # the user's wording notes with no ruling yet, with the line's English then/now
+humanqa.py rule N "Plain modern English: no archaic pronouns" --avoid "thou art/thou" --prefer "you"
+humanqa.py rule N "Menu labels are one word"   # a rule no phrase match can check: a glossary Style rules bullet
+humanqa.py rule N --none              # the note was about this line only (a typo, a wrong reading)
+humanqa.py rulings --check            # script lines that use any Phrasing Avoid form: exit 1
+```
+
+- `rulings` lists notes that read as wording feedback (awkward, sounds, tone, call him, instead of, quoted words...)
+  and every note the user flagged with **Make this a rule for the whole game** in the tab (`watch` prints those as
+  `RULE`). Overflow, glitches and untranslated text are not rulings: `--none` them, or leave them out of the list.
+- Generalise from the note and the fix (`then`/`now`): a ruling says what to do everywhere ("no archaic pronouns"),
+  not what this line says. Ask the user when a note could be one line's taste or a game-wide preference.
+- `--avoid` adds a row to the glossary's `## Phrasing (from play)` table (alternate forms with `/`, any case, whole
+  words), which `tools/batches.py check` enforces on every line and lists in each new batch's terms file; without it
+  the rule is a `## Style rules` bullet that translators and reviewers read. Both record the user's words and the
+  ruling in `docs/decisions.md`. A name or term goes in the glossary tables by hand (then `rule N --none`).
+- After `rule`, it lists the lines in the script that still break it: fix them (or batch them for a retranslation)
+  and rebuild, as for any fix. Projects whose `tools/batches.py` predates the Phrasing table get it from
+  `$SKILL/assets/batches.py` (keep their ADAPTER section); until then `rulings --check` is the check.
 
 ## Regressions
 
