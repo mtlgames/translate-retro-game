@@ -84,6 +84,60 @@ class Inbox(unittest.TestCase):
             self.assertIn("text b01", r.stdout)
 
 
+class Platforms(unittest.TestCase):
+    """PS1/NDS bundles: the rewind state is a ring file named in the JSON, the save comes from the session."""
+    def test_disk_ring_bundle_and_builds(self):
+        import humanqa_ui
+        with tempfile.TemporaryDirectory() as d:
+            inbox, stage = os.path.join(d, "inbox"), Path(d, "inbox", "_incoming", "s")
+            stage.mkdir(parents=True)
+            ring = Path(d, "ring3.dst")
+            ring.write_bytes(b"RING")
+            card = Path(d, "beet.dsv")
+            card.write_bytes(b"\0" * 4)
+            rid = "s_f0000500"
+            sheet.write_png(str(stage / f"{rid}.png"), 1, 1, [b"\0\0\0"])
+            for suffix, data in ((".now.dst", b"NOW"), (".route.txt", b"10 t128,88\n"), (".text.txt", b"")):
+                (stage / (rid + suffix)).write_bytes(data)
+            (stage / f"{rid}.json").write_text(json.dumps(
+                {"id": rid, "frame": 500, "rewind_frame": 360, "system": "nds", "state_ext": "dst",
+                 "rewind_path": str(ring).replace("\\", "/")}))
+            ctx = {"rom": "b.nds", "rom_sha1": "0" * 40, "strings": None, "ranges": None, "hooks": [], "vars": [],
+                   "table": {}, "script_dir": d, "no_prompt": True, "mask": humanqa.NOMASK, "system": "nds",
+                   "save_file": str(card)}
+            r = humanqa.finalize(str(stage / f"{rid}.json"), inbox, ctx)
+            rd = humanqa.report_dir(inbox, r["n"])
+            self.assertEqual(sorted(os.listdir(rd)), ["now.dst", "report.json", "rewind.dst", "route.txt",
+                                                      "save.dsv", "shot.png", "text.txt"])
+            self.assertEqual(Path(humanqa.state_file(rd, "rewind")).read_bytes(), b"RING")
+            self.assertEqual(humanqa.save_file(rd), os.path.join(rd, "save.dsv"))
+            self.assertEqual(r["system"], "nds")
+            # the tab offers every system's build, a disc by its .cue only
+            os.makedirs(Path(d, "proj", "build", "cd"))
+            for n in ("a.sfc", "b.gba", "c.nds", "cd/d.cue", "cd/d.bin", "notes.txt"):
+                Path(d, "proj", "build", n).write_bytes(b"x")
+            cwd = os.getcwd()
+            os.chdir(Path(d, "proj"))
+            try:
+                names = sorted(os.path.basename(p) for p in humanqa_ui.builds())
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(names, ["a.sfc", "b.gba", "c.nds", "d.cue"])
+
+    def test_live_lua_is_lib_core_backend_hooks(self):
+        with tempfile.TemporaryDirectory() as d:
+            hook = Path(d, "h.lua")
+            hook.write_text("-- project hook\n")
+            out = Path(d, "live.lua")
+            for lib, backend in (("mesen_lib.lua", "humanqa.lua"), ("pcsx_lib.lua", "humanqa_pcsx.lua"),
+                                 ("desmume_lib.lua", "humanqa_desmume.lua")):
+                humanqa.write_lua(str(out), "LIVE = true", lib, backend, [str(hook)])
+                text = out.read_text(encoding="utf-8")
+                marks = [text.index(m) for m in ("LIVE = true", "function L.write_file", "function HQ.start",
+                                                 "HQ.start({", "-- project hook")]
+                self.assertEqual(marks, sorted(marks), backend)
+
+
 class AcceptAndCoverage(unittest.TestCase):
     def test_verify_keeps_the_fix_builds_frame_and_coverage_groups_sessions(self):
         import humanqa_ui
@@ -199,7 +253,7 @@ class Capture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "t.sfc").write_bytes(rom)
             r = run(SCRIPTS / "emu.py", "t.sfc", "--out", "out", "--frames", "80", "--script",
-                    SCRIPTS / "lua" / "humanqa.lua", "--var", "SESSION='t'", "--var", "REPORT_AT={[50]=true}",
+                    SCRIPTS / "lua" / "humanqa_core.lua", "--script", SCRIPTS / "lua" / "humanqa.lua", "--var", "SESSION='t'", "--var", "REPORT_AT={[50]=true}",
                     "--var", "RING_EVERY=10", "--var", "MIN_BACK=15", "--var", "QA_RANGES='848000-84FFFF'", cwd=d)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = Path(d, "out")

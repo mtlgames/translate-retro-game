@@ -1,8 +1,8 @@
-"""Human QA: a person plays a build in the Mesen window and presses a key on each problem; an agent fixes them.
+"""Human QA: a person plays a build in the emulator window and presses a key on each problem; an agent fixes them.
 
     python -X utf8 humanqa.py play ROM [--strings build/strings.tsv] [--ranges C3AA38-C3BE32] [--mask 0x7FFFFF]
                                        [--hook F.lua].. [--var NAME=LUA].. [--script-dir script]
-                                       [--inbox work/qa/human] [--sav F.srm] [--state F.mss | --report N]
+                                       [--inbox work/qa/human] [--sav SAVE] [--state STATE | --report N]
                                        [--hotkey Insert] [--no-prompt] [--emu EXE]
     python -X utf8 humanqa.py watch [--all]            one line per new report, for the agent (run under Monitor)
     python -X utf8 humanqa.py list [--open]
@@ -14,21 +14,25 @@
                                     the Orca tab (humanqa_ui.py): sessions, report feed, before/after, accept or
                                     send back; each user action lands in history (by=user) and watch prints it
 
-play (SNES, MesenCE or Mesen2): opens the Mesen window with lua/humanqa.lua running. On HOTKEY (default Insert:
-Mesen binds every F-key) a small window shows the captured frame and asks what is wrong; Enter files it, Esc files
-it with no note, Discard drops it. Each report lands in INBOX/NNN/:
+play: opens the emulator's window with lua/humanqa_core.lua and its backend running: SNES/GBA in MesenCE or Mesen2
+(lua/humanqa.lua), PS1 in PCSX-Redux (humanqa_pcsx.lua; also a "Report issue" button), NDS in the DeSmuME QA fork
+(humanqa_desmume.lua). PSP: PPSSPP has no Lua. On HOTKEY (default Insert: emulators bind most F-keys) a small
+window shows the captured frame and asks what is wrong; Enter files it, Esc files it with no note, Discard drops it.
+Each report lands in INBOX/NNN/:
   shot.png      the frame at the press
-  now.mss       savestate at the press;  rewind.mss  one from 2-10 s earlier
-  route.txt     inputs from rewind.mss to the press: emu.py --state-in rewind.mss --route route.txt replays it
-  sram.srm      battery save at the press (works on any build; a state can hold the old build's text pointers)
+  now.EXT       savestate at the press;  rewind.EXT  one from 2-10 s earlier (EXT: mss, sstate, dst)
+  route.txt     inputs from rewind.EXT to the press: emu.py --state-in rewind.EXT --route route.txt replays it
+  sram.srm      the save at the press (save.sav GBA, card.mcd PS1, save.dsv NDS; works on any build, while a state
+                can hold the old build's text pointers)
   text.txt      text addresses the game read in the last minute, newest first (raw)
   report.json   note, build sha1, status, and "text": the strings.tsv ids read last, newest first, with their
                 script rows (any script/*.tsv|csv row whose id column matches)
-Text ids need strings.tsv (id<TAB>hex address, textcover.py's format): --ranges defaults to the address clusters it
-lists. Compressed or RAM-buffered text, or keys that aren't CPU addresses: pass the project's text hook with --hook
-(its globals with --var; no ranges are derived then); any "TEXT <hex>" it logs (or L.text(id) it calls) counts. The run's own Mesen copy keeps your key mappings (from the project Mesen's
-settings.json) and pauses while the note window has focus. Keep Mesen's script window open: closing it stops capture.
-Session battery save is kept as INBOX/_run/<session>/<rom>.srm: continue with --sav.
+Text ids need strings.tsv (id<TAB>hex address, textcover.py's format): on SNES --ranges defaults to the address
+clusters it lists; elsewhere pass --ranges or --hook. Compressed or RAM-buffered text, or keys that aren't CPU
+addresses: pass the project's text hook with --hook (its globals with --var; no ranges are derived then); any
+"TEXT <hex>" it logs (or L.text(id) it calls) counts. The session keeps the user's key mappings and pauses while
+the emulator is in the background (the note window has focus). Keep the Lua script window open: closing it stops
+capture. The session's save is kept in INBOX/_run/<session>/: continue with --sav.
 """
 import argparse, csv, glob, hashlib, json, os, shutil, subprocess, sys, time
 
@@ -37,8 +41,26 @@ sys.path.insert(0, HERE)
 import emu  # noqa: E402
 import sheet  # noqa: E402
 
-PARTS = {".mraw": "shot.mraw", ".png": "shot.png",".now.mss": "now.mss", ".rewind.mss": "rewind.mss", ".route.txt": "route.txt",
-         ".text.txt": "text.txt", ".srm": "sram.srm"}
+SHOT_EXT = ("mraw", "psx", "gd", "png")  # Mesen raw, PCSX raw, stock DeSmuME raw, PNG
+SAVE_NAMES = {"srm": "sram.srm", "sav": "save.sav", "mcd": "card.mcd", "dsv": "save.dsv"}
+SYSTEM_OF = {".sfc": "snes", ".smc": "snes", ".gba": "gba", ".nds": "nds",
+             ".cue": "psx", ".bin": "psx", ".iso": "psx", ".chd": "psx"}
+
+
+def part_name(suffix):
+    """Staged '<id>.<suffix>' -> its name in the report dir."""
+    if suffix in SHOT_EXT:
+        return "shot." + suffix
+    return SAVE_NAMES.get(suffix, suffix)
+
+
+def state_file(d, kind):
+    """rewind.* / now.* in a report dir, whatever the emulator's state extension."""
+    return next(iter(sorted(glob.glob(os.path.join(d, kind + ".*")))), None)
+
+
+def save_file(d):
+    return next((os.path.join(d, n) for n in SAVE_NAMES.values() if os.path.exists(os.path.join(d, n))), None)
 # open -> fixing (agent on it) -> fixed (agent: check it) -> verified (user) | open again (user: still wrong)
 STATUSES = ("open", "fixing", "fixed", "verified", "wontfix", "dup")
 NOMASK = (1 << 64) - 1  # keys can be wider than an address (block keys: 1 << 40 | offset)
@@ -205,8 +227,10 @@ def bring_to_front(pid, timeout=20):
         if owner.value == pid and u.IsWindowVisible(hwnd) and u.GetWindowTextLengthW(hwnd) > 0:
             title = ctypes.create_unicode_buffer(256)
             u.GetWindowTextW(hwnd, title, 256)
-            if title.value.startswith("Mesen"):  # the game window, not the script window
-                found.append(hwnd)
+            if not any(w in title.value.lower() for w in ("lua", "script")):  # the game, not a script window
+                rc = wintypes.RECT()
+                u.GetWindowRect(hwnd, ctypes.byref(rc))
+                found.append(((rc.right - rc.left) * (rc.bottom - rc.top), hwnd))
         return True
     end = time.time() + timeout
     while time.time() < end and not found:
@@ -215,8 +239,12 @@ def bring_to_front(pid, timeout=20):
             time.sleep(0.5)
     if not found:
         return False
-    hwnd = found[0]
-    u.keybd_event(0x12, 0, 0, 0)  # VK_MENU down/up
+    hwnd = max(found)[1]  # the biggest: the game window
+    # Synthetic input lifts the foreground lock. A bare Alt tap would also open a Win32 menu bar (DeSmuME's): a key
+    # inside the Alt press (F24, bound to nothing) cancels that.
+    u.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
+    u.keybd_event(0x87, 0, 0, 0)  # VK_F24 down/up
+    u.keybd_event(0x87, 0, 2, 0)
     u.keybd_event(0x12, 0, 2, 0)
     u.ShowWindow(hwnd, 9)  # SW_RESTORE
     return bool(u.SetForegroundWindow(hwnd))
@@ -283,20 +311,25 @@ def finalize(signal, inbox, ctx):
     n = max(nums, default=0) + 1
     dest = report_dir(inbox, n)
     os.makedirs(dest)
-    for suffix, name in PARTS.items():
-        src = os.path.join(stage, rid + suffix)
-        if os.path.exists(src):
-            shutil.move(src, os.path.join(dest, name))
     os.remove(signal)
+    for src in glob.glob(os.path.join(stage, glob.escape(rid) + ".*")):
+        shutil.move(src, os.path.join(dest, part_name(os.path.basename(src)[len(rid) + 1:])))
+    if meta.get("rewind_path") and os.path.exists(meta["rewind_path"]):  # disk ring (PCSX, DeSmuME)
+        shutil.copy(meta["rewind_path"], os.path.join(dest, "rewind." + meta.get("state_ext", "state")))
+    sav = ctx.get("save_file")  # memory card / .dsv the emulator keeps on disk, as it stands now
+    if sav and os.path.exists(sav) and not save_file(dest):
+        shutil.copy(sav, os.path.join(dest, part_name(os.path.splitext(sav)[1][1:])))
     shot = os.path.join(dest, "shot.png")
-    if os.path.exists(os.path.join(dest, "shot.mraw")):
-        emu.to_png(os.path.join(dest, "shot.mraw"))
+    for ext in SHOT_EXT[:3]:
+        if os.path.exists(os.path.join(dest, "shot." + ext)):
+            emu.to_png(os.path.join(dest, "shot." + ext))
     note, keep = ("", True) if ctx["no_prompt"] else ask_note(n, shot)
     if not keep or note.lower() == "x":
         shutil.rmtree(dest)
         print(f"report {n:03d} discarded", flush=True)
         return None
     rep = {"n": n, "id": rid, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "note": note, "status": "open",
+           "system": meta.get("system") or ctx.get("system") or "snes", "debugger": ctx.get("debugger", False),
            "rom": ctx["rom"], "rom_sha1": ctx["rom_sha1"], "strings": ctx["strings"], "ranges": ctx["ranges"],
            "hooks": ctx["hooks"], "vars": ctx.get("vars", []), "mask": ctx["mask"],
            "script_dir": os.path.abspath(ctx["script_dir"]), "frame": meta["frame"], "rewind_frame": meta.get("rewind_frame"),
@@ -310,11 +343,118 @@ def finalize(signal, inbox, ctx):
     return rep
 
 
+def lua_head(g, extra_vars):
+    head = "\n".join(f"{k} = {emu.lua_value(v)}" for k, v in g.items() if v is not None)
+    for kv in extra_vars or []:  # globals for --hook scripts, raw Lua as emu.py --var
+        name, sep, value = kv.partition("=")
+        if not sep or name.strip() in g:
+            sys.exit(f"--var {kv!r}: use NAME=LUA with a name humanqa doesn't set ({', '.join(g)})")
+        head += f"\n{name.strip()} = {value}"
+    return head
+
+
+def write_lua(path, head, lib, backend, hooks):
+    parts = [head] + [open(os.path.join(HERE, "lua", n), encoding="utf-8").read()
+                      for n in (lib, "humanqa_core.lua", backend)]
+    parts += [open(h, encoding="utf-8").read() for h in hooks or []]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(parts) + "\n")
+
+
+def launch_mesen(a, rom, system, g, rundir):
+    """SNES, GBA. Private portable Mesen (emu.mesen_run) with the user's key mappings; states in memory."""
+    src = os.path.abspath(a.emu) if a.emu else emu.find_emu(system)
+    if system == "gba" and not os.path.exists(os.path.join(os.path.dirname(src), "Firmware", "gba_bios.bin")):
+        sys.exit("Mesen has no GBA BIOS (games boot black): run scripts/fetch_emu.py gba-bios")
+    g["MESEN_HOME"] = os.path.dirname(src).replace("\\", "/") + "/"
+    if g.get("STATE_IN"):
+        g["STATE_IN"] = emu.mesen_state(src, g["STATE_IN"], rundir).replace("\\", "/")
+    lua = os.path.join(rundir, "humanqa_live.lua")
+    write_lua(lua, lua_head(g, a.var), "mesen_lib.lua", "humanqa.lua", a.hook)
+    exe, saves = emu.mesen_run(src, rundir)
+    cfg_path = os.path.join(os.path.dirname(exe), "settings.json")
+    cfg = json.load(open(cfg_path, encoding="utf-8-sig"))
+    cfg.setdefault("Preferences", {})["PauseWhenInBackground"] = True  # the game waits while you type the note
+    cfg.setdefault("Debug", {}).setdefault("ScriptWindow", {}).update(AutoStartScriptOnLoad=True,
+                                                                     AutoRestartScriptAfterPowerCycle=True)
+    json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), indent=2)
+    stem = os.path.splitext(os.path.basename(rom))[0]
+    sav = os.path.join(saves, stem + (".sav" if system == "gba" else ".srm"))
+    if a.sav:
+        shutil.copy(a.sav, sav)
+    p = subprocess.Popen([exe, rom, lua])
+    return p, None, lambda: emu.mesen_cleanup(exe, sav, rundir), os.path.join(rundir, os.path.basename(sav))
+
+
+def launch_pcsx(a, rom, g, rundir):
+    """PS1. PCSX-Redux window (record.py's way: -portable, the user's settings); ring states on disk; a fresh copy
+    of the memory card (--sav, else the portable memcard1.mcd) that reports snapshot."""
+    exe = os.path.abspath(a.emu) if a.emu else emu.find_emu("psx")
+    card = os.path.join(rundir, "card1.mcd")
+    src_card = a.sav or os.path.join(os.path.dirname(exe), "memcard1.mcd")
+    if not os.path.exists(src_card):
+        sys.exit("no memory card: pass --sav FILE.mcd (any PS1 card image; a copy is used)")
+    shutil.copy(src_card, card)
+    g["RINGDIR"] = os.path.join(rundir, "ring").replace("\\", "/") + "/"
+    os.makedirs(g["RINGDIR"])
+    g["DEBUGGER"] = bool(g.get("QA_RANGES") or a.hook)  # read hooks are breakpoints: debugger + interpreter
+    lua = os.path.join(rundir, "humanqa_live.lua")
+    write_lua(lua, lua_head(g, a.var), "pcsx_lib.lua", "humanqa_pcsx.lua", a.hook)
+    bios = os.environ.get("PSX_BIOS") or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "scph*.bin")))), None)
+    cmd = [exe, "-portable", "-noupdate", "-run", "-fastboot", "-loadiso", rom, "-dofile", lua, "-memcard1", card]
+    cmd += ["-debugger", "-interpreter"] if g["DEBUGGER"] else ["-no-debugger", "-dynarec"]
+    if bios:
+        cmd += ["-bios", os.path.abspath(bios)]
+    main = os.path.splitext(exe)[0] + ".main"  # the real binary behind the ShellExecute launcher: its pid owns the window
+    if os.name == "nt" and os.path.isfile(main):
+        cmd[0] = main
+    p = subprocess.Popen(cmd, cwd=os.path.dirname(exe))
+    return p, card, None, card
+
+
+def launch_desmume(a, rom, g, rundir):
+    """NDS, DeSmuME QA fork in its window: own ini (a copy of the exe's, so the user's keys) with the battery folder
+    in the run dir; ring states on disk (path savestates)."""
+    import configparser
+    exe = os.path.abspath(a.emu) if a.emu else emu.find_emu("nds")
+    if b"--headless" not in open(exe, "rb").read():
+        sys.exit(f"{exe}: humanqa needs the DeSmuME QA fork (path savestates, --lua): scripts/fetch_emu.py desmume")
+    ini = os.path.join(rundir, "desmume.ini")
+    cp = configparser.RawConfigParser(strict=False)
+    cp.optionxform = str
+    user_ini = os.path.join(os.path.dirname(exe), "desmume.ini")
+    enc = "utf-16"  # DeSmuME writes its ini as UTF-16 (Windows profile API); an ANSI one stays ANSI
+    if os.path.exists(user_ini):
+        raw = open(user_ini, "rb").read()
+        enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "mbcs" if os.name == "nt" else "latin-1"
+        cp.read_string(raw.decode(enc))
+    battery = os.path.join(rundir, "battery")
+    os.makedirs(battery)
+    for sec, key, val in (("PathSettings", "Battery", battery),
+                          ("Main", "BackgroundPause", "1")):  # the game waits while you type the note
+        if not cp.has_section(sec):
+            cp.add_section(sec)
+        cp.set(sec, key, val)
+    with open(ini, "w", encoding=enc) as f:
+        cp.write(f, space_around_delimiters=False)
+    dsv = os.path.join(battery, os.path.splitext(os.path.basename(rom))[0] + ".dsv")
+    if a.sav:
+        shutil.copy(a.sav, dsv)
+    g["RINGDIR"] = os.path.join(rundir, "ring").replace("\\", "/") + "/"
+    os.makedirs(g["RINGDIR"])
+    lua = os.path.join(rundir, "humanqa_live.lua")
+    write_lua(lua, lua_head(g, a.var), "desmume_lib.lua", "humanqa_desmume.lua", a.hook)
+    p = subprocess.Popen([exe, "--ini", ini, "--lua", lua, rom], cwd=os.path.dirname(exe))
+    return p, dsv, None, dsv
+
+
 def cmd_play(a):
     rom = os.path.abspath(a.rom)
-    if os.path.splitext(rom)[1].lower() not in (".sfc", ".smc"):
-        sys.exit("humanqa play: SNES (.sfc/.smc) on Mesen only for now")
-    src_exe = os.path.abspath(a.emu) if a.emu else emu.find_emu("snes")
+    system = SYSTEM_OF.get(os.path.splitext(rom)[1].lower())
+    if system == "psx" and os.path.splitext(rom)[1].lower() == ".iso" and emu.is_psp(rom):
+        system = None
+    if not system:
+        sys.exit("humanqa play: SNES/GBA (Mesen), NDS (DeSmuME QA fork) or PS1 (PCSX-Redux); PSP has no Lua")
     inbox = os.path.abspath(a.inbox)
     session = time.strftime("%Y%m%d-%H%M%S")
     stage = os.path.join(inbox, "_incoming", session)
@@ -327,60 +467,44 @@ def cmd_play(a):
     if a.strings and not table:
         print(f"warning: no addresses in {a.strings}: reports will carry no string ids", file=sys.stderr)
     # with a project hook, strings.tsv keys need not be CPU addresses (block keys, ids): the hook owns detection
-    ranges = a.ranges or (None if a.hook else ranges_for(table))
+    ranges = a.ranges or (None if a.hook else ranges_for(table) if system == "snes" else None)
+    if a.strings and not a.ranges and not a.hook and system != "snes":
+        print("note: --strings gives ids but no read ranges off SNES: pass --ranges (text addresses in RAM/ROM as "
+              "the CPU reads them) or the project's --hook", file=sys.stderr)
     if not ranges and not a.hook:
-        print("warning: no --strings/--ranges/--hook: reports carry screenshot, states and route, no string ids",
+        print("warning: no --ranges/--hook: reports carry screenshot, states and route, no string ids",
               file=sys.stderr)
     state = a.state
-    sav = a.sav
     if a.report:
         r = report_dir(inbox, a.report)
-        state = state or next((p for p in (os.path.join(r, "rewind.mss"), os.path.join(r, "now.mss"))
-                               if os.path.exists(p)), None)
+        state = state or state_file(r, "rewind") or state_file(r, "now")
         rep = load_report(inbox, a.report)
         if rep.get("rom_sha1") and rep["rom_sha1"] != sha1(rom):
             print(f"note: report {a.report} was filed on another build; its state can show stale text. If the "
-                  f"screen looks garbled, restart with --sav {os.path.join(r, 'sram.srm')} instead", file=sys.stderr)
+                  f"screen looks garbled, restart with --sav {save_file(r)} instead", file=sys.stderr)
     g = {"OUT": stage.replace("\\", "/") + "/", "ROOT": os.getcwd().replace("\\", "/") + "/",
-         "ERRFILE": os.path.join(stage, "lua_error.txt").replace("\\", "/"), "SYSTEM": "snes", "LIVE": True,
+         "ERRFILE": os.path.join(stage, "lua_error.txt").replace("\\", "/"), "SYSTEM": system, "LIVE": True,
          "SESSION": session, "HOTKEY": a.hotkey, "QA_RANGES": ranges or None,
-         "MESEN_HOME": os.path.dirname(src_exe).replace("\\", "/") + "/"}
-    if state:
-        g["STATE_IN"] = emu.mesen_state(src_exe, os.path.abspath(state), rundir).replace("\\", "/")
-    head = "\n".join(f"{k} = {emu.lua_value(v)}" for k, v in g.items() if v is not None)
-    for kv in a.var or []:  # globals for --hook scripts, raw Lua as emu.py --var
-        name, sep, value = kv.partition("=")
-        if not sep or name.strip() in g:
-            sys.exit(f"--var {kv!r}: use NAME=LUA with a name humanqa doesn't set ({', '.join(g)})")
-        head += f"\n{name.strip()} = {value}"
-    parts = [head] + [open(os.path.join(HERE, "lua", n), encoding="utf-8").read()
-                      for n in ("mesen_lib.lua", "humanqa.lua")]
-    parts += [open(h, encoding="utf-8").read() for h in a.hook or []]
-    lua = os.path.join(rundir, "humanqa_live.lua")
-    with open(lua, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts) + "\n")
-    exe, saves = emu.mesen_run(src_exe, rundir)
-    cfg_path = os.path.join(os.path.dirname(exe), "settings.json")
-    cfg = json.load(open(cfg_path, encoding="utf-8-sig"))
-    cfg.setdefault("Preferences", {})["PauseWhenInBackground"] = True  # the game waits while you type the note
-    sw = cfg.setdefault("Debug", {}).setdefault("ScriptWindow", {})
-    sw.update(AutoStartScriptOnLoad=True, AutoRestartScriptAfterPowerCycle=True)
-    json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), indent=2)
-    stem = os.path.splitext(os.path.basename(rom))[0]
-    srm = os.path.join(saves, stem + ".srm")
-    if sav:
-        shutil.copy(sav, srm)
+         "STATE_IN": state and os.path.abspath(state).replace("\\", "/")}
+    if system in ("snes", "gba"):
+        p, save_live, cleanup, kept = launch_mesen(a, rom, system, g, rundir)
+    elif system == "psx":
+        p, save_live, cleanup, kept = launch_pcsx(a, rom, g, rundir)
+    else:
+        p, save_live, cleanup, kept = launch_desmume(a, rom, g, rundir)
+    emu.kill_with_us(p.pid)
     ctx = {"rom": rom, "rom_sha1": sha1(rom), "strings": a.strings and os.path.abspath(a.strings),
            "ranges": ranges, "hooks": [os.path.abspath(h) for h in a.hook or []], "vars": a.var or [], "table": table,
-           "script_dir": a.script_dir, "no_prompt": a.no_prompt, "mask": a.mask}
-    p = subprocess.Popen([exe, rom, lua])
-    emu.kill_with_us(p.pid)
-    print(f"playing {os.path.basename(rom)}: press {a.hotkey} in the game window to report. Reports: {inbox}",
-          flush=True)
-    time.sleep(1.5)  # the script window opens after the game window and takes focus; raise the game after it
+           "script_dir": a.script_dir, "no_prompt": a.no_prompt, "mask": a.mask, "system": system,
+           "save_file": save_live, "debugger": bool(g.get("DEBUGGER"))}
+    how = {"psx": "click Report in the Human QA window (or press Insert)"}.get(system, f"press {a.hotkey}")
+    print(f"playing {os.path.basename(rom)} ({system}): {how} in the game to report. Reports: {inbox}", flush=True)
+    time.sleep(1.5)  # script windows open after the game window and take focus; raise the game after them
     if not bring_to_front(p.pid) and os.name == "nt":
-        print("could not raise the Mesen window: switch to it (the game waits while it's in the background)",
-              flush=True)
+        print("could not raise the game window: switch to it", flush=True)
+    elif system == "nds":  # DeSmuME's Lua window opens once the ROM runs, seconds later; the game pauses unfocused
+        time.sleep(3)
+        bring_to_front(p.pid)
     err = os.path.join(stage, "lua_error.txt")
     try:
         while True:
@@ -388,7 +512,7 @@ def cmd_play(a):
             for sig in sorted(glob.glob(os.path.join(stage, "*.json"))):
                 finalize(sig, inbox, ctx)
             if os.path.exists(err):
-                print("Lua error (capture stopped):", open(err, encoding="utf-8").read().strip(), flush=True)
+                print("Lua error (capture may have stopped):", open(err, encoding="utf-8").read().strip(), flush=True)
                 os.remove(err)
             if done:
                 break
@@ -396,9 +520,9 @@ def cmd_play(a):
     finally:
         if p.poll() is None:
             emu.kill_tree(p)
-        emu.mesen_cleanup(exe, srm, rundir)
-    kept = os.path.join(rundir, os.path.basename(srm))
-    print(f"session over. Battery save: {kept}" if os.path.exists(kept) else "session over")
+        if cleanup:
+            cleanup()
+    print(f"session over. Save: {kept}" if kept and os.path.exists(kept) else "session over")
     return 0
 
 
@@ -458,25 +582,32 @@ def cmd_show(a):
     return 0
 
 
+def replay_flags(r, exe=None, probe=True):
+    """emu.py flags that replay a report the way it was captured: its hooks and vars, the PS1 debugger when read
+    hooks were on, and (Mesen) the textcover probe so the replay's log lists the text read."""
+    out = ["--emu", exe] if exe else []
+    if probe and r.get("ranges") and not r.get("hooks") and r.get("system", "snes") in ("snes", "gba"):
+        out += ["--script", os.path.join(HERE, "lua", "probes", "textcover.lua"), "--var", f"RANGES='{r['ranges']}'"]
+    for h in r.get("hooks") or []:
+        out += ["--script", h]
+    for v in r.get("vars") or []:
+        out += ["--var", v]
+    if r.get("debugger") or (r.get("system") == "psx" and r.get("hooks")):
+        out += ["--debugger"]
+    return out
+
+
 def cmd_repro(a):
     inbox = os.path.abspath(a.inbox)
     r = load_report(inbox, a.n)
     d = report_dir(inbox, a.n)
-    rw, route = os.path.join(d, "rewind.mss"), os.path.join(d, "route.txt")
-    if not os.path.exists(rw):
+    rw, route = state_file(d, "rewind"), os.path.join(d, "route.txt")
+    if not rw:
         sys.exit(f"report {a.n} has no rewind state (filed in the first seconds of the session)")
     rom = os.path.abspath(a.rom or r["rom"])
     same = sha1(rom) == r["rom_sha1"]
     out = os.path.join(d, "repro", ("orig" if same else os.path.splitext(os.path.basename(rom))[0]))
-    argv = [rom, "--out", out, "--state-in", rw, "--route", route]
-    if a.emu:
-        argv += ["--emu", a.emu]
-    if r.get("ranges") and not r.get("hooks"):  # the replay's log.txt then lists the text read, like textcover
-        argv += ["--script", os.path.join(HERE, "lua", "probes", "textcover.lua"), "--var", f"RANGES='{r['ranges']}'"]
-    for h in r.get("hooks") or []:
-        argv += ["--script", h]
-    for v in r.get("vars") or []:
-        argv += ["--var", v]
+    argv = [rom, "--out", out, "--state-in", rw, "--route", route] + replay_flags(r, a.emu)
     rc = emu.main(argv)
     final, shot = os.path.join(out, "final.png"), os.path.join(d, "shot.png")
     if rc != 0 or not os.path.exists(final):
@@ -523,20 +654,15 @@ def cmd_regress(a):
     """Replay every verified report with an accepted frame on a build; exit 1 when any frame changed."""
     inbox = os.path.abspath(a.inbox)
     rom = os.path.abspath(a.rom)
-    cases = [r for r in reports(inbox) if r["status"] == "verified" and r.get("accepted")]
-    skipped = [r["n"] for r in reports(inbox) if r["status"] == "verified" and not r.get("accepted")]
+    cases = [r for r in reports(inbox) if r["status"] == "verified" and r.get("accepted")
+             and state_file(report_dir(inbox, r["n"]), "rewind")]
+    skipped = [r["n"] for r in reports(inbox) if r["status"] == "verified" and r["n"] not in {c["n"] for c in cases}]
     changed, failed = [], []
     for r in cases:
         d = report_dir(inbox, r["n"])
         out = os.path.join(d, "regress", os.path.splitext(os.path.basename(rom))[0])
-        argv = [rom, "--out", out, "--state-in", os.path.join(d, "rewind.mss"), "--route", os.path.join(d, "route.txt")]
-        for h in r.get("hooks") or []:
-            argv += ["--script", h]
-        for v in r.get("vars") or []:
-            argv += ["--var", v]
-        if a.emu:
-            argv += ["--emu", a.emu]
-        rc = emu.main(argv)
+        argv = [rom, "--out", out, "--state-in", state_file(d, "rewind"), "--route", os.path.join(d, "route.txt")]
+        rc = emu.main(argv + replay_flags(r, a.emu, probe=False))
         final = os.path.join(out, "final.png")
         if rc != 0 or not os.path.exists(final):
             failed.append(r["n"])
@@ -554,7 +680,7 @@ def cmd_regress(a):
         else:
             print(f"REGRESS {r['n']:03d} same as accepted")
     if skipped:
-        print(f"verified without an accepted frame (no repro before verify), not checked: {skipped}")
+        print(f"verified without an accepted frame (no repro before verify) or rewind state, not checked: {skipped}")
     print(f"{len(cases) - len(changed) - len(failed)}/{len(cases)} verified reports unchanged on {os.path.basename(rom)}")
     if changed:
         print("A change is not always a regression (other text in the frame edited since): read each compare.png; "
@@ -587,9 +713,10 @@ def main(argv=None):
     p.add_argument("--mask", type=lambda v: int(v, 0), default=NOMASK,
                    help="AND on both sides, as textcover.py --mask (SNES bank mirrors: 0x7FFFFF)")
     p.add_argument("--sav", help="battery save to start from (a copy is used)")
-    p.add_argument("--state", help="Mesen savestate to start from")
+    p.add_argument("--state", help="savestate to start from (.mss Mesen, .sstate PCSX-Redux, .dst DeSmuME fork)")
     p.add_argument("--report", type=int, help="start from report N's rewind state (check a fix in place)")
-    p.add_argument("--hotkey", default="Insert", help="Mesen key name (default Insert)")
+    p.add_argument("--hotkey", default="Insert", help="report key (default Insert): a Mesen key name; DeSmuME's input.get "
+                   "name; PCSX: Insert, Home, Pause, F1-F12 or an SDL scancode. Emulators bind most F-keys")
     p.add_argument("--no-prompt", action="store_true", help="file reports without asking for a note")
     p.add_argument("--emu")
     p.add_argument("--inbox", default=argparse.SUPPRESS)

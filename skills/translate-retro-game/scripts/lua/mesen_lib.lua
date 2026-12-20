@@ -35,7 +35,7 @@ end
 function L.finish(code) logf:flush(); emu.stop(code or 0) end  -- callbacks still fire until the stop lands
 function L.fail(msg)
   local f = io.open(ERRFILE, "a"); f:write(tostring(msg) .. "\n"); f:close()
-  emu.stop(2)
+  if not LIVE then emu.stop(2) end  -- a person is playing: report the error (humanqa.py prints it), keep the game
 end
 -- Mesen swallows Lua errors and idles until timeout: wrap every callback so errors stop the run with exit 2.
 -- Return values pass through: a read/write callback that returns a number replaces the value.

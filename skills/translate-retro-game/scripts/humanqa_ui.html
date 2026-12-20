@@ -188,7 +188,7 @@ function render() {
   $("start").disabled = live || !S.roms.length; $("stop").disabled = !live;
   const romSel = $("rom"), cur = romSel.value;
   const opts = S.roms.map(p => `<option value="${esc(p)}">${esc(base(p))}</option>`).join("");
-  if (romSel._opts !== opts) { romSel.innerHTML = opts || "<option>no build/*.sfc</option>"; romSel._opts = opts;
+  if (romSel._opts !== opts) { romSel.innerHTML = opts || "<option>no ROM under build/</option>"; romSel._opts = opts;
     romSel.value = S.roms.includes(cur) ? cur : (S.default_rom || ""); }
   const logEl = $("log"), atEnd = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
   logEl.textContent = S.session.log.join("\n") || "(no session output yet)";

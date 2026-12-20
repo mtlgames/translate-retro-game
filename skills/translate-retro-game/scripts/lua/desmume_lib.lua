@@ -18,7 +18,7 @@ end
 function L.finish(code) logf:close(); os.exit(code or 0) end
 function L.fail(msg)
   local f = io.open(ERRFILE, "a"); f:write(tostring(msg) .. "\n"); f:close()
-  os.exit(2)
+  if not LIVE then os.exit(2) end  -- a person is playing: report it (humanqa.py prints it), keep the game
 end
 -- DeSmuME shows Lua errors in its script window and keeps emulating: wrap every callback so errors exit 2.
 function L.safe(fn) return function(...) local ok, e = pcall(fn, ...); if not ok then L.fail(e) end end end
@@ -43,6 +43,7 @@ end
 function L.on_write(lo, hi, fn) memory.registerwrite(lo, hi - lo + 1, L.safe(fn)) end
 function L.pc() return memory.getregister("arm9.r15") end
 local function outpath(p) return (p:match("^%a:") or p:match("^/")) and p or OUT .. p end
+function L.write_file(path, data) local f = assert(io.open(outpath(path), "wb")); f:write(data); f:close() end
 local function dump(f, a, n)  -- n bytes from address a, little-endian dwords
   local buf = {}
   for p = a, a + n - 1, 4 do
@@ -112,11 +113,17 @@ end
 
 local NONE = parse("-")
 local cur = NONE
+-- DeSmuME keeps one registerbefore callback: add yours with L.on_before(fn), run after the route's input is set.
+local beforeFns = {}
+function L.on_before(fn) beforeFns[#beforeFns + 1] = fn end
 emu.registerbefore(L.safe(function()
-  local pad = {}
-  for _, k in pairs(KEYS) do pad[k] = cur.keys[k] == true end
-  joypad.set(pad)
-  stylus.set(cur.touch or { touch = false })
+  if not LIVE then  -- humanqa.py: the player's own pad and stylus, never overridden
+    local pad = {}
+    for _, k in pairs(KEYS) do pad[k] = cur.keys[k] == true end
+    joypad.set(pad)
+    stylus.set(cur.touch or { touch = false })
+  end
+  for _, fn in ipairs(beforeFns) do fn() end
 end))
 
 local frameFns = {}
@@ -127,7 +134,7 @@ local shotset = {}
 for _, f in ipairs(SHOTS or {}) do shotset[f] = true end
 local ending = false
 L.safe(function()
-  emu.speedmode("maximum")
+  if not LIVE then emu.speedmode("maximum") end
   if ROUTE then L.load_route(ROUTE) end
 end)()
 
@@ -146,6 +153,7 @@ emu.registerafter(L.safe(function()
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then savestate.save(string.format("%ss%06d.dst", OUT, n)) end
   for _, fn in ipairs(frameFns) do fn(n) end
+  if LIVE then return end  -- humanqa.py: the player ends the session by closing the window
   local stop = L.stopped or FRAMES and n >= FRAMES or (not FRAMES and L.route_done())
   if stop and not ending then
     ending = true

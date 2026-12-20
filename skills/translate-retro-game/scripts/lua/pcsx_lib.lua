@@ -5,7 +5,8 @@
 L = { frame = 0 }
 
 -- QA runs: no audio, and the SPU-paced emulation speed raised to 8x real time
-pcall(function() PCSX.settings.spu.Mute = true; PCSX.settings.spu.Speed = 8 end)
+-- (not LIVE: humanqa.py's sessions are a person playing at real speed with sound)
+if not LIVE then pcall(function() PCSX.settings.spu.Mute = true; PCSX.settings.spu.Speed = 8 end) end
 
 local logf = Support.File.open(OUT .. "log.txt", "TRUNCATE")
 local quitting = false
@@ -20,14 +21,14 @@ end
 function L.finish(code) if not quitting then quitting = true; logf:close(); PCSX.quit(code or 0) end end
 function L.fail(msg)
   local f = Support.File.open(ERRFILE, "TRUNCATE"); f:write(tostring(msg) .. "\n"); f:close()
-  L.finish(2)
+  if not LIVE then L.finish(2) end  -- a person is playing: report it (humanqa.py prints it), keep the game
 end
 -- Errors inside event listeners only reach the log: wrap every callback so errors exit 2.
 function L.safe(fn) return function(...) local ok, e = pcall(fn, ...); if not ok then L.fail(e) end end end
 -- A game exception pauses PCSX-Redux with no UI: vsync stops and the run would end in a silent timeout. Breakpoint
 -- hits pause too, so under --debugger only a pause flagged as an exception fails the run.
 PAUSED = PCSX.Events.createEventListener("ExecutionFlow::Pause", function(ev)
-  if not quitting and (not DEBUGGER or (ev and ev.exception)) then
+  if not quitting and not LIVE and (not DEBUGGER or (ev and ev.exception)) then  -- LIVE: the player paused
     L.fail(string.format("emulator paused at frame %d, pc %08X (a game exception?)", L.frame, PCSX.getRegisters().pc % 2^32))
   end
 end)
@@ -111,7 +112,7 @@ VSYNC = PCSX.Events.createEventListener("GPU::Vsync", L.safe(function()
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then L.save_state(string.format("%ss%06d.sstate", OUT, n)) end
   for _, fn in ipairs(frameFns) do fn(n) end
-  if quitting then return end
+  if quitting or LIVE then return end  -- LIVE (humanqa.py): the player ends the session by closing the window
   if stopNow or FRAMES and n >= FRAMES or (not FRAMES and L.route_done()) then
     L.shot("final.png")
     L.log("final frame " .. n)

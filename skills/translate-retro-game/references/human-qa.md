@@ -1,8 +1,19 @@
 # Human QA: the user plays, presses a key on each problem, you fix it
 
-SNES on Mesen (MesenCE or Mesen2) for now. `scripts/humanqa.py` (`--help` for every flag) opens the build in the Mesen
-window with `lua/humanqa.lua` running. Each press of **Insert** (Mesen binds every F-key) files a report the user can
-annotate in one line; you pick it up, fix it, and show a before/after without the user replaying anything.
+`scripts/humanqa.py` (`--help` for every flag) opens the build in the emulator's own window with a capture script
+running. Each press of **Insert** (emulators bind most F-keys) files a report the user can annotate in one line; you
+pick it up, fix it, and show a before/after without the user replaying anything.
+
+| System | Emulator (project `tools/`, as emu.py finds it) | Report trigger | Save in the report |
+|---|---|---|---|
+| SNES, GBA | MesenCE / Mesen2 (GBA: `Firmware/gba_bios.bin`) | Insert | `sram.srm` / `save.sav` |
+| PS1 | PCSX-Redux | Insert, or **Report issue** in its small "Human QA" window | `card.mcd` (the session's card) |
+| NDS | DeSmuME QA fork (`fetch_emu.py desmume`; stock DeSmuME has no path states) | Insert | `save.dsv` |
+
+PSP is out: PPSSPP has no Lua. One capture core (`lua/humanqa_core.lua`) runs on every system, with one backend per
+emulator (`humanqa.lua` Mesen, `humanqa_pcsx.lua`, `humanqa_desmume.lua`). Replay is exact on all four systems (rewind
+state + recorded input give the reported frame bit for bit, including NDS touches; live keyboard sessions checked on
+PS1 and NDS). The emulator pauses when its window loses focus, so the game waits while the user types the note.
 
 ## The Orca tab (start here when the user is in Orca)
 
@@ -13,14 +24,15 @@ python -X utf8 $SKILL/scripts/humanqa.py serve --orca --play-arg=--strings=build
 Run it as a background task from the repo root. It serves `http://127.0.0.1:8765/` (next free port if taken) and
 opens it as an Orca browser tab split to the right (without `--orca`, give the user the URL). In the tab the user:
 
-- starts a play session on any `build/*.sfc` (newest first; `--rom` sets the default) and stops it; the session's
+- starts a play session on any ROM under `build/` (`.sfc`, `.gba`, `.nds`, a disc's `.cue`; newest first; `--rom`
+  sets the default) and stops it; the session's
   output is under Log. `--play-arg` flags go to every session started there (`--hook`, `--var`, `--sav`...).
 - sees reports arrive, filtered by Needs you (`fixed`), Open (`open`, `fixing`), Done, All;
 - per report: the shot (drag to box the problem), the note (editable), the strings read, your newest repro's
   before/after, the history;
 - on a `fixed` report: **Looks good** (`verified`), **Still wrong** with a reason (back to `open`), or **Play it on
   the new build** (a session from the report's rewind point on its newest repro build, else the newest build).
-  Mesen is raised over Orca when it opens.
+  The emulator window is raised over Orca when it opens.
 
 Every user action is a history entry with `by: user`; `humanqa.py watch` prints them for you: `REPORT` (new),
 `REOPENED` (still wrong: the line carries their reason), `VERIFIED`, `USER` (note edited, box drawn: `show` prints the
@@ -34,21 +46,25 @@ it) → `fixed` (only after `repro --rom NEW` so the tab has a before/after; the
 
 ```
 python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.sfc --strings build/strings.tsv [--sav save.srm]
+python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/base.mcd
 ```
 
-- `--strings`: `id<TAB>hex address` per string, the file `textcover.py` reads (`emulator-qa.md` §Text coverage). With CPU
-  addresses in it, the text ROM ranges are hooked from its address clusters and every report names the strings the game
-  read last. Override with `--ranges 'C3AA38-C3BE32 ...'`.
+- `--strings`: `id<TAB>hex address` per string, the file `textcover.py` reads (`emulator-qa.md` §Text coverage). On SNES,
+  with CPU addresses in it, the text ROM ranges are hooked from its address clusters and every report names the strings
+  the game read last. Override with `--ranges 'C3AA38-C3BE32 ...'`. Other systems derive no ranges (text is mostly
+  loaded or decompressed into RAM): pass `--ranges` with the addresses the CPU reads text from, or the project's hook.
+  On PS1 any range or hook starts PCSX-Redux with its debugger (read hooks are breakpoints): slower, still playable.
 - Compressed or RAM-buffered text, or keys that aren't addresses: pass the project's text hook with `--hook` and its
   globals with `--var` (`--var "RANGES='...'"`). Any `TEXT <hex>` line it logs counts, or it can call `L.text(key)`.
   A hook that logs each key only once (a `seen` table, as coverage probes do) gives only the first read of each string
   in the session: a line shown again later is not named again. Prefer one that calls `L.text` on every read.
-- Run it as a background task: it prints `REPORT NNN ...` per report and exits when the user closes Mesen.
-- Tell the user: play normally, press Insert on anything wrong, type a line, Enter (Esc = no note, Discard = pressed
-  by accident). Keep Mesen's script window open: closing it stops capture. The game pauses while the note window has
-  focus.
-- Key mappings come from the project Mesen's `settings.json`. The session's battery save is kept as
-  `work/qa/human/_run/<session>/<rom>.srm` (the next session's `--sav`).
+- Run it as a background task: it prints `REPORT NNN ...` per report and exits when the user closes the emulator.
+- Tell the user: play normally, press Insert on anything wrong (PS1: or click **Report issue**), type a line, Enter
+  (Esc = no note, Discard = pressed by accident). Keep the script window open (Mesen's and DeSmuME's Lua windows):
+  closing it stops capture. `--hotkey` changes the key.
+- Key mappings are the user's own: copied from the project Mesen's `settings.json`, DeSmuME's `desmume.ini`, or
+  PCSX-Redux's portable settings (used in place). The session's save is kept in `work/qa/human/_run/<session>/` (the
+  next session's `--sav`). PS1 needs a memory card: `--sav CARD.mcd`, else a copy of the emulator's `memcard1.mcd`.
 
 ## Pick up reports
 
@@ -68,16 +84,16 @@ A report is a pointer, not a diagnosis:
 ## Reproduce and verify
 
 ```
-humanqa.py repro N                    # replays rewind.mss + route.txt on the reported build: "exact" expected
+humanqa.py repro N                    # replays rewind.* + route.txt on the reported build: "exact" expected
 humanqa.py repro N --rom build/NEW.sfc   # same input on the fixed build: repro/<rom>/compare.png, left = what the player saw
 ```
 
 - `exact` on the reported build means the bundle replays to the press frame bit for bit (tested on a live GUI session).
-  `drifted` means the scene didn't replay: fall back to the debug tool's warp, or play from `now.mss`.
+  `drifted` means the scene didn't replay: fall back to the debug tool's warp, or play from `now.*`.
 - On the new build the state can still hold the old build's text pointers and decoded buffers. Garbled or unchanged
   text after a fix is not proof the fix failed: a text box opened *after* the rewind point (2-10 s before the press)
   redraws from the new ROM. When the box was already open at the rewind point, verify from a cold boot with the
-  report's `sram.srm` (`emu.py --sav`) or a warp.
+  report's save (`sram.srm`, `save.sav`, `card.mcd`, `save.dsv`: `emu.py --sav`) or a warp.
 - Read `compare.png` yourself. Then `humanqa.py status N fixed --note "what changed, build sha1"` (or `wontfix` /
   `dup` with the reason). Rebuild and smoke as for any fix (SKILL.md: user-reported bugs). `fixed` asks the user to
   check: never set `verified` yourself.
@@ -108,7 +124,8 @@ replace the `textcover.py` gate.
 
 ## Files
 
-`INBOX` = `work/qa/human/` (`--inbox`). Per report `NNN/`: `shot.png`, `now.mss`, `rewind.mss`, `route.txt` (emu.py
-route format from `rewind.mss` to the press), `sram.srm`, `text.txt` (raw reads, newest first), `report.json` (note,
-status, history, build sha1, resolved text, the hooks and vars to replay with). `inbox.jsonl` logs filings in order.
-States are big (~120 KB each): `work/qa/human/` belongs in `.gitignore`; commit only the rulings and fixes.
+`INBOX` = `work/qa/human/` (`--inbox`). Per report `NNN/`: `shot.png`, `now.<ext>`, `rewind.<ext>` (`.mss` Mesen,
+`.sstate` PCSX-Redux, `.dst` DeSmuME), `route.txt` (emu.py route format from the rewind state to the press; NDS touches
+as `tX,Y`), the save, `text.txt` (raw reads, newest first), `report.json` (note, status, history, build sha1, system,
+resolved text, the hooks and vars to replay with). `inbox.jsonl` logs filings in order. States are big (120 KB on
+SNES, about 1 MB on NDS and PS1): `work/qa/human/` belongs in `.gitignore`; commit only the rulings and fixes.

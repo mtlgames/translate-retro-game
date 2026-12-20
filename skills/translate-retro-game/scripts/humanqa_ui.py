@@ -12,6 +12,7 @@ sys.path.insert(0, HERE)
 import emu  # noqa: E402
 import humanqa as hq  # noqa: E402
 
+BUILD_EXT = tuple(e for e in hq.SYSTEM_OF if e != ".bin")
 FILE = re.compile(r"^(shot\.png|accepted\.png|(repro|regress)/[\w.-]+/(compare|final)\.png)$")
 
 
@@ -53,9 +54,8 @@ class Session:
 
 
 def builds():
-    """Candidate builds for a session, newest first: build/ and work/ ROMs under the current directory."""
-    paths = glob.glob(os.path.join("build", "**", "*.sfc"), recursive=True) + \
-        glob.glob(os.path.join("build", "**", "*.smc"), recursive=True)
+    """Candidate builds for a session, newest first: ROMs and disc images under build/ (a disc's .cue, not its .bin)."""
+    paths = [p for ext in BUILD_EXT for p in glob.glob(os.path.join("build", "**", "*" + ext), recursive=True)]
     return sorted((os.path.abspath(p) for p in paths), key=os.path.getmtime, reverse=True)
 
 
