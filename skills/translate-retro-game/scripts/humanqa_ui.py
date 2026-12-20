@@ -79,11 +79,15 @@ def play_argv(inbox, rom, extra, report=None):
 
 
 def check_build(report, default_rom):
-    """The build to check a report's fix on: its newest repro on another build, else the newest build."""
+    """The build to check a report's fix on: its newest repro on another build, else the newest build of the same
+    system (a state never loads on another system's ROM), else the reported build."""
     for p in reversed(report.get("repros") or []):
         if not p["same"] and os.path.exists(p["rom"]):
             return p["rom"]
-    return default_rom or report["rom"]
+    system = hq.SYSTEM_OF.get(os.path.splitext(report["rom"])[1].lower())
+    same = [p for p in ([default_rom] if default_rom else []) + builds()
+            if hq.SYSTEM_OF.get(os.path.splitext(p)[1].lower()) == system]
+    return same[0] if same else report["rom"]
 
 
 def coverage(inbox, strings, mask):
@@ -144,7 +148,7 @@ def make_handler(inbox, session, opts):
                 return self.send(200, open(page, "rb").read(), "text/html; charset=utf-8")
             if path == "/api/state":
                 roms = builds()
-                return self.json({"inbox": inbox, "reports": hq.reports(inbox), "session": session.state(),
+                return self.json({"inbox": inbox, "reports": [dict(r, noting=hq.noting(r)) for r in hq.reports(inbox)], "session": session.state(),
                                   "roms": roms, "default_rom": opts.rom or (roms[0] if roms else None)})
             if path == "/api/coverage":
                 strings = opts.strings or ("build/strings.tsv" if os.path.exists("build/strings.tsv") else None)

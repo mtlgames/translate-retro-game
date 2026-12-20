@@ -259,6 +259,29 @@ def reports(inbox):
     return out
 
 
+def pid_alive(pid):
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def noting(r):
+    """The player is still typing this report's note (its session is alive): not ready for the agent."""
+    return bool(r.get("noting")) and pid_alive(r["noting"])
+
+
 def report_dir(inbox, n):
     return os.path.join(inbox, f"{int(n):03d}")
 
@@ -323,12 +346,7 @@ def finalize(signal, inbox, ctx):
     for ext in SHOT_EXT[:3]:
         if os.path.exists(os.path.join(dest, "shot." + ext)):
             emu.to_png(os.path.join(dest, "shot." + ext))
-    note, keep = ("", True) if ctx["no_prompt"] else ask_note(n, shot)
-    if not keep or note.lower() == "x":
-        shutil.rmtree(dest)
-        print(f"report {n:03d} discarded", flush=True)
-        return None
-    rep = {"n": n, "id": rid, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "note": note, "status": "open",
+    rep = {"n": n, "id": rid, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "note": "", "status": "open",
            "system": meta.get("system") or ctx.get("system") or "snes", "debugger": ctx.get("debugger", False),
            "rom": ctx["rom"], "rom_sha1": ctx["rom_sha1"], "strings": ctx["strings"], "ranges": ctx["ranges"],
            "hooks": ctx["hooks"], "vars": ctx.get("vars", []), "mask": ctx["mask"],
@@ -336,7 +354,20 @@ def finalize(signal, inbox, ctx):
            "text": resolve_text(os.path.join(dest, "text.txt"), ctx["table"], meta["frame"], ctx["script_dir"],
                                 ctx["mask"]),
            "history": []}
+    if not ctx["no_prompt"]:
+        # on disk before the note window: a session stopped mid-note keeps its report (watch waits on "noting")
+        rep["noting"] = os.getpid()
+        save_report(inbox, rep)
+        note, keep = ask_note(n, shot)
+        if not keep or note.lower() == "x":
+            shutil.rmtree(dest)
+            print(f"report {n:03d} discarded", flush=True)
+            return None
+        rep = load_report(inbox, n)  # the tab may have written meanwhile
+        rep["note"] = note or rep.get("note", "")
+        rep.pop("noting", None)
     save_report(inbox, rep)
+    note = rep["note"]
     with open(os.path.join(inbox, "inbox.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"n": n, "note": note, "dir": dest.replace("\\", "/")}, ensure_ascii=False) + "\n")
     print("REPORT " + summary(rep), flush=True)
@@ -538,10 +569,12 @@ def user_events(r):
 
 def cmd_watch(a):
     inbox = os.path.abspath(a.inbox)
-    seen = set() if a.all else {k for r in reports(inbox) for k, _ in user_events(r)}
+    seen = set() if a.all else {k for r in reports(inbox) if not noting(r) for k, _ in user_events(r)}
     print(f"watching {inbox}", flush=True)
     while True:
         for r in reports(inbox):
+            if noting(r):  # picked up on a later pass, with its note
+                continue
             for key, line in user_events(r):
                 if key not in seen:
                     seen.add(key)

@@ -84,6 +84,15 @@ class Inbox(unittest.TestCase):
             self.assertIn("text b01", r.stdout)
 
 
+class Noting(unittest.TestCase):
+    def test_report_waits_for_its_note_only_while_the_session_lives(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        self.assertTrue(humanqa.noting({"noting": os.getpid()}))
+        self.assertFalse(humanqa.noting({"noting": dead.pid}))  # session stopped mid-note: the report counts
+        self.assertFalse(humanqa.noting({}))
+
+
 class Platforms(unittest.TestCase):
     """PS1/NDS bundles: the rewind state is a ring file named in the JSON, the save comes from the session."""
     def test_disk_ring_bundle_and_builds(self):

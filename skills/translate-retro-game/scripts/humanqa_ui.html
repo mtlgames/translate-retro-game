@@ -206,7 +206,7 @@ function render() {
       <div style="min-width:0">
         <div class="top"><b style="color:var(--text)">#${String(r.n).padStart(3, "0")}</b>
           <span class="st ${r.status}">${LABEL[r.status] || r.status}</span></div>
-        <div class="note ${r.note ? "" : "none"}">${esc(r.note || "no note")}</div>
+        <div class="note ${r.note ? "" : "none"}">${esc(r.note || (r.noting ? "note window open…" : "no note"))}</div>
         <div class="sid">${t ? esc(t.id) + (row && enText(row) ? " · " + esc(enText(row).replace(/\{nl\}|\{page\}|\\n/g, " / ")) : "") : ""}</div>
       </div></div>`;
   }).join("") : `<div class="empty">Nothing here.</div>`;
