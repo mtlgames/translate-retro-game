@@ -13,8 +13,10 @@ local logf = Support.File.open(OUT .. "log.txt", "TRUNCATE")
 local quitting = false
 function L.log(s) if not quitting then logf:write(tostring(s) .. "\n") end end  -- hooks can fire after quit
 function L.shot(name)
-  -- the QA fork writes the PNG itself (same pixels as emu.py's .psx conversion, a fraction of the CPU)
-  if PCSX.GPU.writeScreenShotPNG then
+  -- the QA fork writes the PNG itself (same pixels as emu.py's .psx conversion, a fraction of the CPU).
+  -- Not LIVE: fork qa-1 leaves that file open, its last 4 KB unwritten until the emulator exits; a QA run exits
+  -- before anyone reads it, a play session doesn't (humanqa.py filed truncated shots).
+  if PCSX.GPU.writeScreenShotPNG and not LIVE then
     if not PCSX.GPU.writeScreenShotPNG(OUT .. name) then error("can't write " .. OUT .. name, 0) end
     return
   end

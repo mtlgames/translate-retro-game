@@ -42,6 +42,9 @@ L.on_frame(function(n) HQ.input(n + (INPUT_SHIFT or -1), pressed()) end)
 
 HQ.start({
   ext = "sstate",
+  -- the frame shot at vsync p is the one emu.py's replay shows after p - rewind + 1 frames: measured on gekka_en.cue,
+  -- a 60 Hz camera pan (five reports at different frames all matched only at +1)
+  shot_lag = SHOT_LAG or 1,
   hint = "Report button in the Human QA window (or " .. (HOTKEY or "Insert") .. ")",
   ring = function(s, cb)
     local path = string.format("%sring%d.sstate", RINGDIR, s)

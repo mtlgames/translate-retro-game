@@ -611,6 +611,21 @@ def summary(rep):
     return f"{rep['n']:03d} [{rep['status']}] {rep.get('note') or '(no note)'}{likely}{dup}"
 
 
+def move_settled(src, dst, wait=5.0):
+    """Move a file the emulator may still hold open (Windows refuses the move meanwhile). Past the wait, copy it and
+    leave the original: the report is filed and the session goes on, whatever the emulator does with its handle."""
+    end = time.time() + wait
+    while True:
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if time.time() > end:
+                shutil.copyfile(src, dst)
+                print(f"note: {os.path.basename(src)} still open in the emulator: filed a copy", file=sys.stderr)
+                return
+            time.sleep(0.2)
+
+
 def finalize(signal, inbox, ctx):
     """Move one Lua report out of the staging dir into INBOX/NNN with its PNG, note and resolved text."""
     meta = json.load(open(signal, encoding="utf-8"))
@@ -621,7 +636,7 @@ def finalize(signal, inbox, ctx):
     os.makedirs(dest)
     os.remove(signal)
     for src in glob.glob(os.path.join(stage, glob.escape(rid) + ".*")):
-        shutil.move(src, os.path.join(dest, part_name(os.path.basename(src)[len(rid) + 1:])))
+        move_settled(src, os.path.join(dest, part_name(os.path.basename(src)[len(rid) + 1:])))
     if meta.get("rewind_path") and os.path.exists(meta["rewind_path"]):  # disk ring (PCSX, DeSmuME)
         shutil.copy(meta["rewind_path"], os.path.join(dest, "rewind." + meta.get("state_ext", "state")))
     sav = ctx.get("save_file")  # memory card / .dsv the emulator keeps on disk, as it stands now

@@ -256,6 +256,20 @@ class TextConvert(unittest.TestCase):
         self.assertEqual(cov["seen"], 2)
 
 
+class Settled(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows refuses to move a file another handle holds open")
+    def test_a_file_the_emulator_holds_is_copied_not_fatal(self):
+        # PCSX-Redux QA fork qa-1 kept its PNG shot open: the move threw and the play session died
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = os.path.join(d, "s.png"), os.path.join(d, "shot.png")
+            Path(src).write_bytes(b"PNG")
+            with open(src, "rb"):
+                humanqa.move_settled(src, dst, wait=0.3)
+            self.assertEqual(Path(dst).read_bytes(), b"PNG")
+            humanqa.move_settled(src, os.path.join(d, "again.png"))  # free now: a real move
+            self.assertFalse(os.path.exists(src))
+
+
 class Noting(unittest.TestCase):
     def test_report_waits_for_its_note_only_while_the_session_lives(self):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
