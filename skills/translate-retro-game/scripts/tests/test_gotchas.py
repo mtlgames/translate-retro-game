@@ -233,6 +233,42 @@ class Gotchas(unittest.TestCase):
                 self.assertEqual(c[c.index("--state-in") + 1], os.path.abspath(Path(d, "s.mss")))
             self.assertNotIn("STATE_IN =", Path(d, "out/_run.lua").read_text(encoding="utf-8"))
 
+    def test_desmume_headless_beside_desmume_runs_native_unless_lua(self):
+        with tempfile.TemporaryDirectory() as d:  # under the temp dir: only the GUI exe crashes there
+            ds = Path(d, "tools/desmume")
+            ds.mkdir(parents=True)
+            (ds / "DeSmuME.exe").write_bytes(b"fixture")
+            (ds / emu.DS_HEADLESS).write_bytes(b"fixture")
+            Path(d, "game.nds").write_bytes(bytes(1024))
+            Path(d, "s.dst").write_bytes(b"DST")
+            Path(d, "old.dsv").write_bytes(b"SAVE")
+            Path(d, "probe.lua").write_text("-- probe\n")
+            cmds, saves, cwd = [], [], os.getcwd()
+
+            def popen(c, **k):
+                cmds.append(c)
+                saves.append(Path(c[c.index("--saves") + 1], "game.dsv").read_bytes())
+                raise ZeroDivisionError
+            try:
+                os.chdir(d)
+                for extra in ([], ["--script", "probe.lua", "--debugger"]):
+                    with patch.object(emu.subprocess, "Popen", side_effect=popen), self.assertRaises(ZeroDivisionError):
+                        emu.main(["game.nds", "--out", "out", "--route-str", "5 a", "--state-in", "s.dst",
+                                  "--sav", "old.dsv", *extra])
+            finally:
+                os.chdir(cwd)
+            native, lua = cmds
+            self.assertEqual(Path(native[0]).name, emu.DS_HEADLESS)
+            self.assertIn("--route", native)
+            self.assertEqual(native[native.index("--state-in") + 1], os.path.abspath(Path(d, "s.dst")))
+            self.assertNotIn("--interp", native)
+            self.assertIn("--lua", lua)
+            self.assertIn("--interp", lua)  # --debugger: exec hooks need the interpreter
+            self.assertNotIn("--state-in", lua)  # desmume_lib.lua loads it
+            self.assertIn("STATE_IN =", Path(d, "out/_run.lua").read_text(encoding="utf-8"))
+            self.assertEqual(saves, [b"SAVE", b"SAVE"])  # --sav: a fresh copy in the run's own battery folder
+            self.assertEqual(Path(d, "out/game.dsv").read_bytes(), b"SAVE")  # kept after the run
+
     def test_batches_unique_keys_partial_merge_and_wrapped_terms(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
