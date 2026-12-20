@@ -246,7 +246,8 @@ class GfxTools(unittest.TestCase):
                   "jmacd/xdelta-gpl": ["xdelta3-3.1.0-i686.exe.zip", "xdelta3-3.1.0-x86_64.exe.zip.sign",
                                        "xdelta3-3.1.0-x86_64.exe.zip", "xdelta3-3.1.0.tar.gz"],
                   "Lameguy64/mkpsxiso": ["mkpsxiso-2.30-Darwin.zip", "mkpsxiso-2.30-Linux.deb",
-                                         "mkpsxiso-2.30-Linux.zip", "mkpsxiso-2.30-win64.zip"]}
+                                         "mkpsxiso-2.30-Linux.zip", "mkpsxiso-2.30-win64.zip"],
+                  "mtlgames/pcsx-redux": ["pcsx-redux-qa-745a0a76-win64.zip"]}
 
         def fake_get(url, as_json=False):
             repo = url.split("/repos/")[1].split("/releases")[0]
@@ -254,7 +255,8 @@ class GfxTools(unittest.TestCase):
                                                  for n in assets[repo]]}
 
         want = {"asar": "asar191.zip", "armips": "armips-v0.11.0-windows-x86.7z", "flips": "flips-windows.zip",
-                "xdelta3": "xdelta3-3.1.0-x86_64.exe.zip", "mkpsxiso": "mkpsxiso-2.30-win64.zip"}
+                "xdelta3": "xdelta3-3.1.0-x86_64.exe.zip", "mkpsxiso": "mkpsxiso-2.30-win64.zip",
+                "pcsx": "pcsx-redux-qa-745a0a76-win64.zip"}
         with patch.object(fetch_emu, "get", fake_get):
             for tool, name in want.items():
                 self.assertEqual(fetch_emu.pick(tool, "windows", "x64"), (name, "https://dl/" + name, "v9"))
