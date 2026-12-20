@@ -1,0 +1,120 @@
+"""humanqa.py: report staging, string lookup, status; with MESEN set, the live Lua capture on a tiny LoROM."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import humanqa  # noqa: E402
+import sheet  # noqa: E402
+
+
+def run(*args, cwd=None):
+    return subprocess.run([sys.executable, "-X", "utf8", *map(str, args)], capture_output=True, text=True,
+                          encoding="utf-8", cwd=cwd)
+
+
+class Lookup(unittest.TestCase):
+    def test_ranges_split_on_gaps_and_banks(self):
+        r = humanqa.ranges_for([0x848000, 0x848100, 0x84F000, 0x858000])
+        # 0x84F000 is past the 0x1000 gap: own range; 0x858000 another bank; tails stay inside the bank
+        self.assertEqual(r, "848000-848300 84F000-84F200 858000-858200")
+        self.assertEqual(humanqa.ranges_for([0x84FF80]), "84FF80-84FFFF")
+        self.assertEqual(humanqa.ranges_for([]), "")
+
+    def test_resolve_newest_first_with_script_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "strings.tsv").write_text("# id\taddr\nb01\t84B930\nb02\t84B960\nblk\t10000023930\n")
+            Path(d, "text.txt").write_text("TEXT 84B961 f899\nTEXT 84B960 f890\nTEXT 10000023930 f880\n"
+                                           "TEXT 84B930 f700\nTEXT 84B960 f600\n")
+            os.makedirs(Path(d, "script", "sub"))
+            Path(d, "script", "a.tsv").write_text("id\tjp\ten\nb02\tあ\tHello\n", encoding="utf-8")
+            Path(d, "script", "sub", "b.json").write_text(json.dumps(
+                {"entries": [{"id": "b01", "en": "Enter the true name", "jp": "い"}, {"id": "zz"}]}),
+                encoding="utf-8")
+            table = humanqa.load_strings(str(Path(d, "strings.tsv")))
+            hits = humanqa.resolve_text(str(Path(d, "text.txt")), table, 900, str(Path(d, "script")))
+            # 84B961 is mid-string (no id); block keys wider than 32 bits survive the default mask
+            self.assertEqual([(h["id"], h["frames_before"]) for h in hits], [("b02", 10), ("blk", 20), ("b01", 200)])
+            self.assertEqual(hits[0]["rows"][0]["en"], "Hello")
+            self.assertEqual(hits[2]["rows"][0]["en"], "Enter the true name")
+            self.assertEqual(hits[1]["rows"], [])
+            masked = humanqa.load_strings(str(Path(d, "strings.tsv")), 0x7FFFFF)
+            self.assertEqual(masked[0x04B930], "b01")
+
+
+class Inbox(unittest.TestCase):
+    def stage(self, d, rid, frame):
+        stage = Path(d, "_incoming", "s")
+        stage.mkdir(parents=True, exist_ok=True)
+        sheet.write_png(str(stage / f"{rid}.png"), 2, 1, [b"\xff\0\0\0\xff\0"])
+        for suffix, data in ((".now.mss", b"MSS"), (".rewind.mss", b"MSS"), (".route.txt", b"30 -\n"),
+                             (".text.txt", b"TEXT 84B930 f%d\n" % (frame - 5)), (".srm", b"\0" * 8)):
+            (stage / (rid + suffix)).write_bytes(data)
+        sig = stage / f"{rid}.json"
+        sig.write_text(json.dumps({"id": rid, "frame": frame, "rewind_frame": frame - 30, "rom": "t.sfc"}))
+        return sig
+
+    def test_finalize_numbers_reports_and_status_round_trips(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "strings.tsv").write_text("b01\t84B930\n")
+            ctx = {"rom": "t.sfc", "rom_sha1": "0" * 40, "strings": None, "ranges": "848000-84FFFF", "hooks": [],
+                   "vars": [], "table": humanqa.load_strings(str(Path(d, "strings.tsv"))),
+                   "script_dir": str(Path(d, "none")), "no_prompt": True, "mask": humanqa.NOMASK}
+            r1 = humanqa.finalize(str(self.stage(d, "s_f0000100", 100)), d, ctx)
+            r2 = humanqa.finalize(str(self.stage(d, "s_f0000200", 200)), d, ctx)
+            self.assertEqual((r1["n"], r2["n"]), (1, 2))
+            self.assertEqual(sorted(os.listdir(Path(d, "001"))), ["now.mss", "report.json", "rewind.mss",
+                                                                  "route.txt", "shot.png", "sram.srm", "text.txt"])
+            self.assertEqual(os.listdir(Path(d, "_incoming", "s")), [])  # staging emptied: nothing filed twice
+            self.assertEqual(r2["text"][0]["id"], "b01")
+            self.assertEqual(len(Path(d, "inbox.jsonl").read_text().splitlines()), 2)
+            r = run(SCRIPTS / "humanqa.py", "--inbox", d, "status", "1", "fixed", "--note", "shortened")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = run(SCRIPTS / "humanqa.py", "--inbox", d, "list", "--open")
+            self.assertEqual(r.stdout.splitlines(), ["002 [open] (no note)  likely b01"])
+            rep = json.loads(Path(d, "001", "report.json").read_text(encoding="utf-8"))
+            self.assertEqual((rep["status"], rep["history"][0]["note"]), ("fixed", "shortened"))
+            r = run(SCRIPTS / "humanqa.py", "--inbox", d, "show", "1")
+            self.assertIn("text b01", r.stdout)
+
+
+@unittest.skipUnless(os.environ.get("MESEN"), "set MESEN to a Mesen.exe to run the live capture on a tiny ROM")
+class Capture(unittest.TestCase):
+    def test_report_has_rom_text_address_route_and_replays_exactly(self):
+        # last-battle: an $84 ROM range came back as $82:824A (Mesen hands ROM callbacks the PRG offset, mesen_lib
+        # converted it again as a CPU address), so no report ever named a string
+        rom = bytearray(0x40000)  # LoROM, 8 banks: $84:B930 = file 0x23930
+        code = bytes.fromhex("7818FB" "A90185" "00" "AF30B984" "E600" "80F8")
+        # sei clc xce; lda #$01 sta $00 (dp); loop: lda $84B930; inc $00; bra loop (frame-varying RAM, one read)
+        rom[0:len(code)] = code
+        rom[0x23930:0x23934] = b"TXT\xff"
+        rom[0x7FC0:0x7FD8] = b"HUMANQA TEST".ljust(21) + b"\x20\x00\x08"
+        rom[0x7FFC:0x7FFE] = (0x8000).to_bytes(2, "little")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "t.sfc").write_bytes(rom)
+            r = run(SCRIPTS / "emu.py", "t.sfc", "--out", "out", "--frames", "80", "--script",
+                    SCRIPTS / "lua" / "humanqa.lua", "--var", "SESSION='t'", "--var", "REPORT_AT={[50]=true}",
+                    "--var", "RING_EVERY=10", "--var", "MIN_BACK=15", "--var", "QA_RANGES='848000-84FFFF'", cwd=d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = Path(d, "out")
+            meta = json.loads((out / "t_f0000050.json").read_text())
+            self.assertEqual((meta["frame"], meta["rewind_frame"]), (50, 30))
+            self.assertIn("TEXT 84B930", (out / "t_f0000050.text.txt").read_text())
+            route = (out / "t_f0000050.route.txt").read_text().split()
+            self.assertEqual(sum(int(n) for n in route[0::2]), 20)
+            r = run(SCRIPTS / "emu.py", "t.sfc", "--out", "rep", "--state-in", out / "t_f0000050.rewind.mss",
+                    "--route", out / "t_f0000050.route.txt", cwd=d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(sheet.diff(sheet.read_png(str(out / "t_f0000050.png")),
+                                        sheet.read_png(str(Path(d, "rep", "final.png")))), 0.0)
+            self.assertTrue(re.search(r"humanqa ready", (out / "log.txt").read_text()))
+
+
+if __name__ == "__main__":
+    unittest.main()

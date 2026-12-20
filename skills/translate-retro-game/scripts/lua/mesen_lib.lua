@@ -53,8 +53,12 @@ local function hook(kind, lo, hi, fn)
   local cb = L.safe(fn)
   local a, b = emu.convertAddress(lo, cpuMem), emu.convertAddress(hi, cpuMem)
   if a.address >= 0 and ABS[a.memType] and b.memType == a.memType and b.address - a.address == hi - lo then
+    -- MesenCE passes the offset inside the memory type for these (ScriptingContext.cpp: absAddr.Address), not the
+    -- CPU address: converting it again as a CPU address put ROM reads in another bank (an $84 range logged $82:824A
+    -- for ROM offset 0x2024A). An address outside the offset range is taken as a CPU address (older builds).
     return emu.addMemoryCallback(function(x, v)
-      return cb(lo + emu.convertAddress(x, cpuMem).address - a.address, v)
+      local off = (x >= a.address and x <= b.address) and x or emu.convertAddress(x, cpuMem).address
+      return cb(lo + off - a.address, v)
     end, kind, a.address, b.address, snes, a.memType)
   end
   return emu.addMemoryCallback(cb, kind, lo, hi, snes, cpuMem)
@@ -108,6 +112,7 @@ local function service()
   local job = table.remove(jobs, 1)
   if not job then return end
   if job.op == "save" then L.write_file(job.path, emu.createSavestate())
+  elseif job.op == "mem" then job.fn(emu.createSavestate())
   else emu.loadSavestate(L.read_file(job.path)) end
   if #jobs == 0 then
     emu.removeMemoryCallback(execId, emu.callbackType.exec, 0, ALL, snes, cpuMem)
@@ -121,6 +126,7 @@ local function schedule(job)
 end
 function L.save_state(path, done) schedule({ op = "save", path = path, done = done }) end
 function L.load_state(path, done) schedule({ op = "load", path = path, done = done }) end
+function L.capture_state(fn) schedule({ op = "mem", fn = fn }) end  -- fn(state bytes), kept in memory
 
 -- Input queue: {buttons, frames}. spec "-" (nothing) or "a+start+up".
 local queue = {}
@@ -182,4 +188,6 @@ local function begin()
     end
   end)
 end
-if STATE_IN then L.load_state(STATE_IN, begin) else begin() end
+if LIVE then  -- humanqa.py: a person plays in the GUI; no route, no stop, the appended script does the rest
+  if STATE_IN then L.load_state(STATE_IN) end
+elseif STATE_IN then L.load_state(STATE_IN, begin) else begin() end
