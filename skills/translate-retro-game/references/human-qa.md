@@ -42,6 +42,9 @@ Status flow, and what the tab shows for each: `open` → `fixing` (set it when y
 it) → `fixed` (only after `repro --rom NEW` so the tab has a before/after; the note says what changed and the build)
 → `verified` by the user, or `open` again with their reason. `wontfix` / `dup` need a reason in the note.
 
+The player's side (keys, notes, reviewing fixes) is in `references/human-qa-player.md`, also the tab's **Help**
+link: send the user there, or relay it, before their first session.
+
 ## Start a session from the CLI
 
 ```

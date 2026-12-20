@@ -148,6 +148,9 @@ def make_handler(inbox, session, opts):
             path = self.path.split("?")[0]
             if path == "/":
                 return self.send(200, open(page, "rb").read(), "text/html; charset=utf-8")
+            if path == "/help":  # the player's quick start, as plain text
+                return self.send(200, open(os.path.join(HERE, "..", "references", "human-qa-player.md"), "rb").read(),
+                                 "text/plain; charset=utf-8")
             if path == "/api/state":
                 roms = builds()
                 return self.json({"inbox": inbox, "reports": [dict(r, noting=hq.noting(r)) for r in hq.reports(inbox)], "session": session.state(),
