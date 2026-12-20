@@ -418,6 +418,50 @@ class Tab(unittest.TestCase):
         out = run(SCRIPTS / "humanqa.py", "--inbox", self.inbox, "show", "1").stdout
         self.assertIn("boxed x=10 y=20 w=30 h=8", out)
 
+    def test_fix_after_play_holds_watch_until_the_session_ends(self):
+        import threading
+        import time
+        self.assertEqual(self.call("/api/prefs", {"fix_when": "soon"})[0], 400)
+        self.assertEqual(self.call("/api/prefs", {"fix_when": "after"})[0], 200)
+        st = json.loads(self.call("/api/state")[1])
+        self.assertEqual((st["prefs"]["fix_when"], st["playing"]), ("after", False))
+        game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # stands in for play
+        try:
+            humanqa.set_playing(self.inbox, {"pid": game.pid, "session": "s", "rom": "t.sfc", "system": "snes"})
+            humanqa.set_playing(self.inbox, None)  # another process's live session: its marker stays
+            self.assertTrue(json.loads(self.call("/api/state")[1])["playing"])
+            self.assertEqual(run(SCRIPTS / "humanqa.py", "--inbox", self.inbox, "fix-when").stdout.strip(),
+                             "after  (playing t.sfc now)")
+            w = subprocess.Popen([sys.executable, "-X", "utf8", str(SCRIPTS / "humanqa.py"), "--inbox", self.inbox,
+                                  "watch"], stdout=subprocess.PIPE, text=True, encoding="utf-8")
+            lines = []
+            threading.Thread(target=lambda: [lines.append(x.strip()) for x in w.stdout], daemon=True).start()
+            try:
+                for _ in range(50):  # watch is up (and has taken report 001 as already known)
+                    if any(x.startswith("HOLDING") for x in lines):
+                        break
+                    time.sleep(0.2)
+                self.assertTrue(any(x.startswith("HOLDING") for x in lines), lines)
+                ctx = {"rom": "t.sfc", "rom_sha1": "0" * 40, "strings": None, "ranges": None, "hooks": [],
+                       "vars": [], "table": {}, "script_dir": self.tmp, "no_prompt": True, "mask": humanqa.NOMASK}
+                humanqa.finalize(str(Inbox.stage(None, self.inbox, "s_f0000200", 200)), self.inbox, ctx)
+                time.sleep(2.5)
+                self.assertFalse(any(x.startswith("REPORT") for x in lines), lines)  # held while playing
+                game.kill()
+                game.wait()
+                for _ in range(50):
+                    if any(x.startswith("REPORT 002") for x in lines):
+                        break
+                    time.sleep(0.2)
+                i = next(i for i, x in enumerate(lines) if x.startswith("SESSION ENDED"))
+                self.assertEqual(lines[i], "SESSION ENDED: 1 new item(s) to work through now")
+                self.assertTrue(lines[i + 1].startswith("REPORT 002"), lines)
+            finally:
+                w.kill()
+                w.wait()
+        finally:
+            game.kill()
+
 
 @unittest.skipUnless(os.environ.get("MESEN"), "set MESEN to a Mesen.exe to run the live capture on a tiny ROM")
 class Capture(unittest.TestCase):

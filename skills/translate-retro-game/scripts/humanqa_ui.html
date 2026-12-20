@@ -126,6 +126,11 @@
   <button id="start" class="primary">Start session</button>
   <button id="stop" class="warn">Stop</button>
   <button id="logBtn">Log</button>
+  <select id="fixWhen" title="When the agent fixes your reports">
+    <option value="live">Agent fixes as I play</option>
+    <option value="after">Agent fixes after I stop</option>
+  </select>
+  <button id="review" class="primary" style="display:none">Review fixes</button>
   <span class="spacer"></span>
   <button class="pill" id="cov" title="Strings seen in play sessions" style="border:none">coverage</button>
   <span class="pill" id="conn">connecting...</span>
@@ -189,8 +194,12 @@ function render() {
   const rs = [...S.reports].sort((a, b) => b.n - a.n);
   // header: session + builds
   const live = S.session.running;
-  $("sess").classList.toggle("live", live);
-  $("sessText").textContent = live ? "Playing " + S.session.desc : "No session";
+  $("sess").classList.toggle("live", live || S.playing);
+  $("sessText").textContent = live ? "Playing " + S.session.desc : S.playing ? "Playing (started outside the tab)" : "No session";
+  if (document.activeElement !== $("fixWhen")) $("fixWhen").value = (S.prefs || {}).fix_when || "live";
+  const needs = rs.filter(r => r.status === "fixed").length;
+  $("review").style.display = needs ? "" : "none";
+  $("review").textContent = `Review ${needs} fix${needs > 1 ? "es" : ""}`;
   $("start").disabled = live || !S.roms.length; $("stop").disabled = !live;
   const romSel = $("rom"), cur = romSel.value;
   const opts = S.roms.map(p => `<option value="${esc(p)}">${esc(base(p))}</option>`).join("");
@@ -276,7 +285,8 @@ function renderDetail() {
       <label class="rulebox"><input type="checkbox" id="verdictRule"> Make this a rule for the whole game</label>
       <div class="row"><button class="primary" data-act="verify">Looks good</button>
         <button class="warn" data-act="reject">Still wrong</button>
-        <button data-act="playfix">Play it on the new build</button></div></section>` : ""}
+        <button data-act="playfix">Play it on the new build</button></div>
+      <div class="hint">Keys: <b>G</b> looks good · <b>S</b> still wrong · <b>J</b>/<b>K</b> next/previous report</div></section>` : ""}
     <section><h3>What you saw</h3>
       <div class="shotwrap" id="shotwrap"><img id="shot" src="/files/${r.n}/shot.png" draggable="false" alt=""><div class="box" id="boxEl" style="display:none"></div></div>
       <div class="hint">Drag on the frame to box the problem. <button id="saveBox" disabled>Save box</button>
@@ -353,9 +363,42 @@ document.addEventListener("click", async e => {
   if (await post(`/api/report/${sel}`, {action: act, note, rule})) {
     delete d.verdict;
     toast({verify: "Marked verified", reject: "Sent back to the agent", reopen: "Reopened", wontfix: "Marked won't fix"}[act]);
+    if (act === "verify" || act === "reject") nextFix(sel);
   }
 });
-$("start").onclick = async () => { if (await post("/api/session", {action: "start", rom: $("rom").value})) toast("Starting Mesen..."); };
+// batch review: after a verdict, go to the next fix waiting for the user, in play order (then wrap)
+function nextFix(done) {
+  const left = S.reports.filter(r => r.status === "fixed" && r.n !== done).sort((a, b) => a.n - b.n);
+  const next = left.find(r => r.n > done) || left[0];
+  if (next) { sel = next.n; lastDetail = ""; render(); }
+}
+function step(dir) {
+  const ns = [...$("list").querySelectorAll(".card")].map(c => +c.dataset.n);
+  if (!ns.length) return;
+  const i = ns.indexOf(sel);
+  sel = ns[Math.max(0, Math.min(ns.length - 1, i < 0 ? 0 : i + dir))]; lastDetail = ""; render();
+  const c = $("list").querySelector(".card.sel"); if (c) c.scrollIntoView({block: "nearest"});
+}
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || ["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === "j" || k === "arrowdown") { step(1); e.preventDefault(); }
+  else if (k === "k" || k === "arrowup") { step(-1); e.preventDefault(); }
+  else if (k === "g" && document.querySelector('[data-act="verify"]')) document.querySelector('[data-act="verify"]').click();
+  else if (k === "s" && $("verdict")) { $("verdict").focus(); e.preventDefault(); }
+});
+$("review").onclick = () => {
+  filter = "needs";
+  const rs = S.reports.filter(r => r.status === "fixed").sort((a, b) => a.n - b.n);
+  if (rs.length) sel = rs[0].n;  // oldest first: the order they were played
+  lastDetail = ""; render();
+};
+$("fixWhen").onchange = async e => {
+  const v = e.target.value;
+  if (await post("/api/prefs", {fix_when: v}))
+    toast(v === "after" ? "The agent waits until you stop playing, then fixes everything" : "The agent fixes reports as they come");
+};
+$("start").onclick = async () => { if (await post("/api/session", {action: "start", rom: $("rom").value})) toast("Starting the emulator..."); };
 $("stop").onclick = async () => { if (await post("/api/session", {action: "stop"})) toast("Session stopped"); };
 $("logBtn").onclick = () => { $("log").classList.toggle("show"); };
 window.onresize = drawBox;

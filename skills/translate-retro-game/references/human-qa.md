@@ -110,6 +110,13 @@ humanqa.py play build/GAME.nds --strings build/strings.tsv --hook tools/lua/text
 lists the backlog. Per report, `humanqa.py show N` gives the note, the build, and the strings read just before the press,
 newest first, with their script rows (`script/**/*.tsv|csv|json`, matched on `id`). Then read `INBOX/NNN/shot.png`.
 
+**Fix as they play, or after.** The tab's header picks it (`humanqa.py fix-when live|after` from the CLI). With
+`after`, `watch` prints `HOLDING` and nothing else while a session runs, then `SESSION ENDED: N new item(s)` and the
+held lines once the user stops: fix them all then, rebuild once, and tell the user to press **Review N fixes** in the
+tab (oldest first; G looks good, S still wrong, J/K move; each verdict opens the next fix). Don't rebuild or replace
+the build the user is playing while it holds. `after` suits long sessions; `live` suits short ones where the user
+wants to check each fix right away.
+
 A report is a pointer, not a diagnosis:
 - The first string listed is usually the one on screen; check it against the shot. Several strings in one frame
   (menu + dialogue): the note decides. No string listed: the text is outside the hooked ranges or drawn as graphics:

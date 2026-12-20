@@ -151,6 +151,7 @@ def make_handler(inbox, session, opts):
             if path == "/api/state":
                 roms = builds()
                 return self.json({"inbox": inbox, "reports": [dict(r, noting=hq.noting(r)) for r in hq.reports(inbox)], "session": session.state(),
+                                  "prefs": hq.load_prefs(inbox), "playing": bool(hq.playing(inbox)),
                                   "roms": roms, "default_rom": opts.rom or (roms[0] if roms else None)})
             if path == "/api/coverage":
                 strings = opts.strings or ("build/strings.tsv" if os.path.exists("build/strings.tsv") else None)
@@ -181,6 +182,10 @@ def make_handler(inbox, session, opts):
                 return self.report_action(int(m.group(1)), b)
             if self.path == "/api/session":
                 return self.session_action(b)
+            if self.path == "/api/prefs":
+                if b.get("fix_when") not in hq.FIX_WHEN:
+                    return self.json({"error": "fix_when is live or after"}, 400)
+                return self.json({"ok": True, "prefs": hq.save_prefs(inbox, fix_when=b["fix_when"])})
             self.json({"error": "unknown endpoint"}, 404)
 
         def report_action(self, n, b):

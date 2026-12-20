@@ -6,6 +6,8 @@
                                        [--inbox work/qa/human] [--sav SAVE] [--state STATE | --report N]
                                        [--hotkey Insert] [--no-prompt] [--emu EXE]
     python -X utf8 humanqa.py watch [--all]            one line per new report, for the agent (run under Monitor)
+    python -X utf8 humanqa.py fix-when [live|after]    after: watch holds reports while the user plays, lists them
+                                                      ("SESSION ENDED: N") when the session ends (the tab sets it too)
     python -X utf8 humanqa.py list [--open]
     python -X utf8 humanqa.py show N
     python -X utf8 humanqa.py retext [N] [--text-convert SPEC] [--strings S]   name a report's strings again (after
@@ -496,6 +498,46 @@ def noting(r):
     return bool(r.get("noting")) and pid_alive(r["noting"])
 
 
+FIX_WHEN = ("live", "after")  # live: the agent fixes reports as they come; after: once the play session ends
+
+
+def load_prefs(inbox):
+    try:
+        p = json.load(open(os.path.join(inbox, "prefs.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        p = {}
+    if p.get("fix_when") not in FIX_WHEN:
+        p["fix_when"] = "live"
+    return p
+
+
+def save_prefs(inbox, **kv):
+    p = dict(load_prefs(inbox), **kv)
+    os.makedirs(inbox, exist_ok=True)
+    tmp = os.path.join(inbox, "prefs.json.tmp")
+    json.dump(p, open(tmp, "w", encoding="utf-8"), indent=1)
+    os.replace(tmp, os.path.join(inbox, "prefs.json"))
+    return p
+
+
+def set_playing(inbox, info):
+    """INBOX/_playing.json names the live play session (its humanqa.py pid); None removes it if it is ours."""
+    f = os.path.join(inbox, "_playing.json")
+    if info:
+        json.dump(info, open(f, "w", encoding="utf-8"))
+    elif (playing(inbox) or {}).get("pid") in (os.getpid(), None) and os.path.exists(f):
+        os.remove(f)
+
+
+def playing(inbox):
+    """The live session's info, or None (no marker, or its process is gone: a killed session leaves one)."""
+    try:
+        info = json.load(open(os.path.join(inbox, "_playing.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if info.get("pid") and pid_alive(info["pid"]) else None
+
+
 def report_dir(inbox, n):
     return os.path.join(inbox, f"{int(n):03d}")
 
@@ -777,6 +819,7 @@ def cmd_play(a):
     else:
         p, save_live, cleanup, kept = launch_desmume(a, rom, g, rundir)
     emu.kill_with_us(p.pid)
+    set_playing(inbox, {"pid": os.getpid(), "session": session, "rom": rom, "system": system})
     ctx = {"rom": rom, "rom_sha1": sha1(rom), "strings": a.strings and os.path.abspath(a.strings),
            "ranges": ranges, "hooks": [os.path.abspath(h) for h in a.hook or []], "vars": a.var or [], "table": table,
            "script_dir": a.script_dir, "no_prompt": a.no_prompt, "mask": a.mask, "system": system,
@@ -815,6 +858,7 @@ def cmd_play(a):
             err = convert_session_log(stage, a.text_convert, ctx["root"])
             if err:
                 print(f"session coverage not converted: {err}", flush=True)
+        set_playing(inbox, None)  # last: every report is filed, so watch can release them
     print(f"session over. Save: {kept}" if kept and os.path.exists(kept) else "session over")
     return 0
 
@@ -867,7 +911,17 @@ def cmd_watch(a):
     inbox = os.path.abspath(a.inbox)
     seen = set() if a.all else {k for r in reports(inbox) if not noting(r) for k, _ in user_events(r)}
     print(f"watching {inbox}", flush=True)
+    held = False
     while True:
+        hold = load_prefs(inbox)["fix_when"] == "after" and playing(inbox)
+        if hold and not held:
+            print("HOLDING: the user is playing and wants fixes after the session (fix_when=after): reports are "
+                  "listed when it ends. Don't fix or rebuild meanwhile.", flush=True)
+        held_before, held = held, bool(hold)
+        if hold:
+            time.sleep(1)
+            continue
+        out = []
         for r in reports(inbox):
             if noting(r):  # picked up on a later pass, with its note
                 continue
@@ -875,8 +929,20 @@ def cmd_watch(a):
                 if key not in seen:
                     seen.add(key)
                     if key[1] >= 0 or r["status"] == "open":
-                        print(f"{line}  dir {report_dir(inbox, r['n'])}", flush=True)
+                        out.append(f"{line}  dir {report_dir(inbox, r['n'])}")
+        if held_before:
+            print(f"SESSION ENDED: {len(out)} new item(s) to work through now", flush=True)
+        for line in out:
+            print(line, flush=True)
         time.sleep(1)
+
+
+def cmd_fix_when(a):
+    inbox = os.path.abspath(a.inbox)
+    p = save_prefs(inbox, fix_when=a.when) if a.when else load_prefs(inbox)
+    live = playing(inbox)
+    print(p["fix_when"] + (f"  (playing {os.path.basename(live['rom'])} now)" if live else ""))
+    return 0
 
 
 def cmd_list(a):
@@ -1281,6 +1347,9 @@ def main(argv=None):
     rt.add_argument("--text-convert", help="as play --text-convert (default: the one each report was filed with)")
     rt.add_argument("--strings", help="strings.tsv (default: the report's)")
     rt.add_argument("--inbox", default=argparse.SUPPRESS)
+    fw = sub.add_parser("fix-when", help="when the agent fixes reports: live (as they come) or after (the session)")
+    fw.add_argument("when", nargs="?", choices=FIX_WHEN, help="set it (default: print it)")
+    fw.add_argument("--inbox", default=argparse.SUPPRESS)
     for name, hlp in (("rulings", "the user's wording notes with no ruling yet; --check: script lines that break one"),
                       ("rule", "record a report's wording note as a glossary rule (Phrasing table or Style rules)")):
         x = sub.add_parser(name, help=hlp)
@@ -1313,7 +1382,8 @@ def main(argv=None):
         import humanqa_ui
         return humanqa_ui.serve(a)
     return {"play": cmd_play, "watch": cmd_watch, "list": cmd_list, "show": cmd_show, "repro": cmd_repro,
-            "status": cmd_status, "regress": cmd_regress, "rulings": cmd_rulings, "rule": cmd_rule, "retext": cmd_retext}[a.cmd](a)
+            "status": cmd_status, "regress": cmd_regress, "rulings": cmd_rulings, "rule": cmd_rule, "retext": cmd_retext,
+            "fix-when": cmd_fix_when}[a.cmd](a)
 
 
 if __name__ == "__main__":
