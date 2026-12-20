@@ -76,6 +76,10 @@ A report is a pointer, not a diagnosis:
 - The first string listed is usually the one on screen; check it against the shot. Several strings in one frame
   (menu + dialogue): the note decides. No string listed: the text is outside the hooked ranges or drawn as graphics:
   find it from the shot (`jp_left.py`, `vramtext.py`, `references/graphics.md`).
+- `maybe dup of NNN (same string X | same screen)` on a report line: an open or fixed report read the same string
+  last (or, with no string ids, shows a near-identical frame). Compare the two notes and shots: one problem gets one
+  fix and the other `status N dup --note "same as NNN"`; two problems in one string stay two reports. A report the
+  user is still annotating shows up in `watch` once the note is in.
 - Sort by cause before fixing: wording or tone (script edit), overflow or clipping (shorten, or the box's width rule:
   `boxes.py`), untranslated graphics (graphics pass), wrong or missing glyph (font/table), crash or softlock
   (engineering: replay it first). Several reports with the same cause get one fix.

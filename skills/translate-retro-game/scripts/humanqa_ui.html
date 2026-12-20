@@ -84,6 +84,9 @@
     pointer-events: none; }
   .hint { color: var(--dim); font-size: 12px; margin-top: 5px; display: flex; gap: 8px; align-items: center;
     flex-wrap: wrap; }
+  .dupe { color: var(--dim); font-size: 12px; margin: 4px 0 2px; }
+  .dupe a { color: var(--fixing); text-decoration: none; font-weight: 600; }
+  .dupe a:hover { text-decoration: underline; }
   .row { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; flex-wrap: wrap; }
   .row textarea { flex: 1; min-width: 200px; }
   .callout { border: 1px solid #b48cf255; background: #b48cf214; border-radius: 8px; padding: 10px 12px; }
@@ -263,6 +266,8 @@ function renderDetail() {
   $("detail").innerHTML = `
     <h2>#${String(r.n).padStart(3, "0")} <span class="st ${r.status}">${LABEL[r.status] || r.status}</span></h2>
     <div class="meta">${esc(r.created)} · <code>${esc(base(r.rom))}</code> <code>${esc((r.rom_sha1 || "").slice(0, 10))}</code> · frame ${r.frame}</div>
+    ${(r.similar || []).length ? `<div class="dupe">Maybe the same problem as ${r.similar.map(s =>
+      `<a href="#" data-goto="${s.n}">#${String(s.n).padStart(3, "0")}</a> (${esc(s.why)})`).join(", ")}: the agent decides.</div>` : ""}
     ${fixed ? `<section class="callout"><b>The agent says this is fixed.</b> Check the before/after below, or play it on the new build.
       <div class="row"><textarea id="verdict" placeholder="Still wrong? Say what (required to send it back)">${esc(d.verdict || "")}</textarea></div>
       <div class="row"><button class="primary" data-act="verify">Looks good</button>
@@ -324,6 +329,8 @@ document.addEventListener("click", async e => {
   const f = e.target.closest("[data-f]"); if (f) { filter = f.dataset.f; render(); return; }
   if (e.target.closest("#cov")) { sel = "cov"; render(); renderCoverage(); return; }
   const g = e.target.closest(".grp"); if (g) { const k = g.dataset.g; openGroups.has(k) ? openGroups.delete(k) : openGroups.add(k); g.classList.toggle("open"); return; }
+  const go = e.target.closest("[data-goto]");
+  if (go) { e.preventDefault(); sel = +go.dataset.goto; filter = "all"; lastDetail = ""; render(); return; }
   const c = e.target.closest(".card"); if (c) { sel = +c.dataset.n; lastDetail = ""; render(); return; }
   const a = e.target.closest("[data-act]"); if (!a || !S) return;
   const r = S.reports.find(x => x.n === sel), act = a.dataset.act, d = drafts[sel] || {};

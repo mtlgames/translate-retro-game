@@ -77,7 +77,17 @@ class Inbox(unittest.TestCase):
             r = run(SCRIPTS / "humanqa.py", "--inbox", d, "status", "1", "fixed", "--note", "shortened")
             self.assertEqual(r.returncode, 0, r.stderr)
             r = run(SCRIPTS / "humanqa.py", "--inbox", d, "list", "--open")
-            self.assertEqual(r.stdout.splitlines(), ["002 [open] (no note)  likely b01"])
+            self.assertEqual(r.stdout.splitlines(),
+                             ["002 [open] (no note)  likely b01  maybe dup of 001 (same string b01)"])
+            self.assertEqual(r1["similar"], [])
+            # no string ids: a near-identical screen is the hint; a fixed-then-verified report no longer counts
+            ctx["table"] = {}
+            r3 = humanqa.finalize(str(self.stage(d, "s_f0000300", 300)), d, ctx)
+            # 001 is fixed, not yet verified: still live
+            self.assertEqual(r3["similar"], [{"n": 1, "why": "same screen"}, {"n": 2, "why": "same screen"}])
+            r = run(SCRIPTS / "humanqa.py", "--inbox", d, "status", "2", "dup", "--note", "same as 001")
+            r4 = humanqa.finalize(str(self.stage(d, "s_f0000400", 400)), d, ctx)
+            self.assertEqual([s["n"] for s in r4["similar"]], [1, 3])
             rep = json.loads(Path(d, "001", "report.json").read_text(encoding="utf-8"))
             self.assertEqual((rep["status"], rep["history"][0]["note"]), ("fixed", "shortened"))
             r = run(SCRIPTS / "humanqa.py", "--inbox", d, "show", "1")

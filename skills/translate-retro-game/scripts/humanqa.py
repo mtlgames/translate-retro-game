@@ -316,6 +316,34 @@ def add_history(rep, status=None, note="", by="agent", **extra):
                                           "note": note or "", "by": by, **extra})
 
 
+def similar(inbox, rep, shot):
+    """Live reports this one may duplicate: same string read last, or (no string) a near-identical screen. A hint
+    for the agent, who decides (status dup); nothing is merged."""
+    top = (rep.get("text") or [{}])[0].get("id")
+    try:
+        mine = sheet.read_png(shot)
+    except (OSError, ValueError):
+        mine = None
+    if mine and sheet.is_blank(mine):
+        mine = None  # black and white frames all match each other
+    out = []
+    for r in reports(inbox):
+        if r["n"] == rep["n"] or r["status"] in ("wontfix", "dup", "verified"):
+            continue
+        theirs = (r.get("text") or [{}])[0].get("id")
+        if top and theirs == top:
+            out.append({"n": r["n"], "why": f"same string {top}"})
+        elif mine and not (top and theirs):
+            p = os.path.join(report_dir(inbox, r["n"]), "shot.png")
+            try:
+                o = sheet.read_png(p)
+            except (OSError, ValueError):
+                continue
+            if o[:2] == mine[:2] and sheet.diff(o, mine) < 0.01:
+                out.append({"n": r["n"], "why": "same screen"})
+    return out
+
+
 def summary(rep):
     t = rep.get("text") or []
     likely = ""
@@ -323,7 +351,8 @@ def summary(rep):
         row = (t[0].get("rows") or [{}])[0]
         en = next((v for k, v in row.items() if k.lower() in ("en", "english", "text_en", "tl")), "")
         likely = f"  likely {t[0]['id']}" + (f" {en[:60]!r}" if en else "")
-    return f"{rep['n']:03d} [{rep['status']}] {rep.get('note') or '(no note)'}{likely}"
+    dup = "".join(f"  maybe dup of {s['n']:03d} ({s['why']})" for s in rep.get("similar") or [])
+    return f"{rep['n']:03d} [{rep['status']}] {rep.get('note') or '(no note)'}{likely}{dup}"
 
 
 def finalize(signal, inbox, ctx):
@@ -354,6 +383,7 @@ def finalize(signal, inbox, ctx):
            "text": resolve_text(os.path.join(dest, "text.txt"), ctx["table"], meta["frame"], ctx["script_dir"],
                                 ctx["mask"]),
            "history": []}
+    rep["similar"] = similar(inbox, rep, shot)
     if not ctx["no_prompt"]:
         # on disk before the note window: a session stopped mid-note keeps its report (watch waits on "noting")
         rep["noting"] = os.getpid()
