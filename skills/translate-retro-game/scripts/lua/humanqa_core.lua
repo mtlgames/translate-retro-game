@@ -8,6 +8,8 @@
 --                         that ring file, for emulators whose states live on disk)
 --   <id>.route.txt        inputs from the rewind state to the press (emu.py route format)
 --   <id>.text.txt         "TEXT <hex> f<frame>" per text address read in the last TEXT_BACK frames, newest first
+--   <id>.raw.txt          "f<frame><TAB><line>" per other line hooks logged in the last TEXT_BACK frames, newest
+--                         first (only when there are any): humanqa.py --text-convert maps them to TEXT keys
 --   <id>.<save ext>       battery RAM, when the backend can read it (else humanqa.py copies the save file)
 --   <id>.json             written last: the signal
 -- Every first read of a text address this session also goes to log.txt for textcover.py (human coverage).
@@ -24,14 +26,25 @@ function HQ.start(B)
   function HQ.input(frame, spec) inputs[frame] = (spec ~= "-" and spec ~= "") and spec or nil end
 
   local log0 = L.log
+  local rawLast = {}
   local function note_text(addr)
     if not textLast[addr] then log0(string.format("TEXT %X f%d", addr, L.frame)) end
     textLast[addr] = L.frame
   end
+  -- Any other line a hook logs is a raw event (SCR <pc>, TAB <acc> <id>...): its newest frame goes in the report's
+  -- raw.txt for the project's converter (humanqa.py --text-convert); log.txt gets its first time, as before.
+  local function note_raw(s)
+    s = tostring(s):gsub("[\r\n\t]", " ")
+    if not rawLast[s] then log0(s) end
+    rawLast[s] = L.frame
+  end
   L.text = note_text  -- a project text hook (compressed or RAM-buffered text) may call L.text(key) directly
+  -- New hooks: call L.event(line) on every read (not once per run) so a line shown again gets a fresh frame here;
+  -- keep `if L.event then L.event(s) else once(s) end` for headless runs, where L.event is nil.
+  L.event = note_raw
   function L.log(s)   -- probes and project hooks log "TEXT <hex>": keep the recency, not the line
     local a = tostring(s):match("^TEXT (%x+)")
-    if a then note_text(tonumber(a, 16)) else log0(s) end
+    if a then note_text(tonumber(a, 16)) else note_raw(s) end
   end
   for lo, hi in string.gmatch(QA_RANGES or "", "(%x+)-(%x+)") do
     L.on_read(tonumber(lo, 16), tonumber(hi, 16), function(addr) note_text(addr) end)
@@ -62,6 +75,10 @@ function HQ.start(B)
     table.sort(texts, function(x, y) return x[2] > y[2] or (x[2] == y[2] and x[1] < y[1]) end)
     local lines = {}
     for i = 1, math.min(#texts, 4000) do lines[i] = string.format("TEXT %X f%d", texts[i][1], texts[i][2]) end
+    local raws, rlines = {}, {}
+    for s, f in pairs(rawLast) do if p - f <= TBACK then raws[#raws + 1] = { s, f } end end
+    table.sort(raws, function(x, y) return x[2] > y[2] or (x[2] == y[2] and x[1] < y[1]) end)
+    for i = 1, math.min(#raws, 2000) do rlines[i] = string.format("f%d\t%s", raws[i][2], raws[i][1]) end
     B.now(id, function()
       local copy
       if rw then
@@ -69,6 +86,7 @@ function HQ.start(B)
         L.write_file(id .. ".route.txt", route(rw.frame, p))
       end
       L.write_file(id .. ".text.txt", table.concat(lines, "\n") .. "\n")
+      if #rlines > 0 then L.write_file(id .. ".raw.txt", table.concat(rlines, "\n") .. "\n") end
       local data, ext = B.save_ram()
       if data then L.write_file(id .. "." .. ext, data) end
       L.write_file(id .. ".json", string.format(
@@ -94,5 +112,5 @@ function HQ.start(B)
     if down and not was and not busy then report(f) end
     was = down
   end)
-  L.log("humanqa ready: " .. (B.hint or "REPORT_AT only"))
+  log0("humanqa ready: " .. (B.hint or "REPORT_AT only"))  -- log.txt only: not a raw event for converters
 end

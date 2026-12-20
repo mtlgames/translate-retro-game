@@ -1,12 +1,15 @@
 """Human QA: a person plays a build in the emulator window and presses a key on each problem; an agent fixes them.
 
     python -X utf8 humanqa.py play ROM [--strings build/strings.tsv] [--ranges C3AA38-C3BE32] [--mask 0x7FFFFF]
-                                       [--hook F.lua].. [--var NAME=LUA].. [--script-dir script]
+                                       [--hook F.lua].. [--var NAME=LUA].. [--text-convert FILE.py:FUNC|CMD]
+                                       [--script-dir script]
                                        [--inbox work/qa/human] [--sav SAVE] [--state STATE | --report N]
                                        [--hotkey Insert] [--no-prompt] [--emu EXE]
     python -X utf8 humanqa.py watch [--all]            one line per new report, for the agent (run under Monitor)
     python -X utf8 humanqa.py list [--open]
     python -X utf8 humanqa.py show N
+    python -X utf8 humanqa.py retext [N] [--text-convert SPEC] [--strings S]   name a report's strings again (after
+                                                      adding or fixing a converter, or rebuilding strings.tsv)
     python -X utf8 humanqa.py repro N [--rom NEW.sfc]  replay the report headless; compare with what the player saw
     python -X utf8 humanqa.py status N open|fixing|fixed|verified|wontfix|dup [--note TEXT] [--by agent|user]
     python -X utf8 humanqa.py regress --rom NEW.sfc  verified reports replayed on a build vs their accepted frames
@@ -30,12 +33,16 @@ Each report lands in INBOX/NNN/:
   sram.srm      the save at the press (save.sav GBA, card.mcd PS1, save.dsv NDS; works on any build, while a state
                 can hold the old build's text pointers)
   text.txt      text addresses the game read in the last minute, newest first (raw)
+  raw.txt       a --hook's raw events before the press (f<frame>TAB line, newest first); text.conv.txt: their keys
   report.json   note, build sha1, status, and "text": the strings.tsv ids read last, newest first, with their
                 script rows (any script/*.tsv|csv row whose id column matches)
 Text ids need strings.tsv (id<TAB>hex address, textcover.py's format): on SNES, and on GBA when its keys are ROM
 addresses, --ranges defaults to the address clusters it lists; elsewhere pass --ranges or --hook. Compressed or RAM-buffered text, or keys that aren't CPU
 addresses: pass the project's text hook with --hook (its globals with --var; no ranges are derived then); any
-"TEXT <hex>" it logs (or L.text(id) it calls) counts. The session keeps the user's key mappings and pauses while
+"TEXT <hex>" it logs (or L.text(id) it calls) counts. Other lines it logs (or L.event(line)) are raw events, kept in
+raw.txt; --text-convert maps them to ids with the project's converter (FUNC(in_dir, out_dir), or a command with {in}
+{out}: log.txt files of raw lines in, log.txt files of TEXT lines out, textcov.convert's contract) into
+text.conv.txt, and the session's coverage into _incoming/<session>/conv/log.txt. The session keeps the user's key mappings and pauses while
 the emulator is in the background (the note window has focus). Keep the Lua script window open: closing it stops
 capture. The session's save is kept in INBOX/_run/<session>/: continue with --sav.
 """
@@ -164,24 +171,142 @@ def iter_script_rows(script_dir):
                 stack.extend(o)
 
 
+def text_reads(*files):
+    """(hex key, frame) from "TEXT <hex> f<frame>" lines of several files, newest first."""
+    out = []
+    for path in files:
+        if path and os.path.exists(path):
+            for line in open(path, encoding="utf-8"):
+                p = line.split()
+                if len(p) >= 3 and p[0] == "TEXT" and p[2][:1] == "f":
+                    out.append((p[1], int(p[2][1:])))
+    return sorted(out, key=lambda t: -t[1])  # stable: within a frame, each file's own order
+
+
 def resolve_text(text_file, strings, frame, script_dir, mask=NOMASK, limit=8):
-    """Newest-first strings.tsv ids among the addresses the game read, with frames before the press."""
+    """Newest-first strings.tsv ids among the addresses the game read, with frames before the press. text_file: a
+    path or a list (text.txt and the converter's text.conv.txt)."""
     hits, seen = [], set()
-    if os.path.exists(text_file):
-        for line in open(text_file, encoding="utf-8"):
-            p = line.split()
-            if len(p) < 3 or p[0] != "TEXT":
-                continue
-            sid = strings.get(int(p[1], 16) & mask)
-            if sid and sid not in seen:
-                seen.add(sid)
-                hits.append({"id": sid, "addr": p[1], "frames_before": frame - int(p[2][1:])})
-                if len(hits) >= limit:
-                    break
+    for key, f in text_reads(*([text_file] if isinstance(text_file, str) else text_file)):
+        sid = strings.get(int(key, 16) & mask)
+        if sid and sid not in seen:
+            seen.add(sid)
+            hits.append({"id": sid, "addr": key, "frames_before": frame - f})
+            if len(hits) >= limit:
+                break
     rows = script_rows(script_dir, {h["id"] for h in hits})
     for h in hits:
         h["rows"] = rows.get(h["id"], [])
     return hits
+
+
+# --- Text converters: a project hook logs raw events (SCR <pc>, TAB <acc> <id>), the project's tool maps them to
+# strings.tsv keys offline (through the original ROM). SPEC is either
+#   tools/textcov.py:convert      a function f(in_dir, out_dir) (pathlib Paths), called in a subprocess, or
+#   "python tools/conv.py {in} {out}"   any command with both placeholders.
+# Contract (textcover's layout, which folder converters already follow): every log.txt under in_dir becomes TEXT
+# lines in out_dir/<its run dir name>/log.txt. humanqa gives each raw line its own run dir (00001, 00002...), so a
+# converter that drops frames and order still maps each key back to the frame of the line it came from.
+CONVERT_CALL = ("import importlib.util as u, sys; from pathlib import Path; "
+                "s = u.spec_from_file_location('humanqa_text_convert', sys.argv[1]); m = u.module_from_spec(s); "
+                "sys.path.insert(0, str(Path(sys.argv[1]).resolve().parent)); s.loader.exec_module(m); "
+                "getattr(m, sys.argv[2])(Path(sys.argv[3]).resolve(), Path(sys.argv[4]).resolve())")
+TEXT_KEY = re.compile(r"^TEXT ([0-9A-Fa-f]+)", re.M)
+
+
+def run_converter(spec, in_dir, out_dir, cwd=None):
+    """Run SPEC on in_dir -> out_dir. Returns an error string, or None."""
+    import shlex
+    m = re.match(r"^(.+\.py):(\w+)$", spec.strip())
+    if m:
+        path = os.path.abspath(os.path.join(cwd or ".", m[1]))
+        if not os.path.isfile(path):
+            return f"--text-convert: no file {path}"
+        cmd = [sys.executable, "-X", "utf8", "-c", CONVERT_CALL, path, m[2], in_dir, out_dir]
+    else:
+        if "{in}" not in spec or "{out}" not in spec:
+            return "--text-convert: give FILE.py:FUNCTION or a command with {in} and {out}"
+        cmd = [t.strip('"').replace("{in}", in_dir).replace("{out}", out_dir)
+               for t in shlex.split(spec, posix=False)]
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"--text-convert: {e}"
+    if p.returncode:
+        err = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        return f"--text-convert exit {p.returncode}: " + (err[-1] if err else "no message")
+    return None
+
+
+def raw_events(path):
+    """[(frame, line)] from a report's raw.txt, newest first."""
+    out = []
+    if path and os.path.exists(path):
+        for line in open(path, encoding="utf-8", errors="replace"):
+            f, sep, s = line.rstrip("\n").partition("\t")
+            if sep and f[:1] == "f" and f[1:].isdigit() and s.strip():
+                out.append((int(f[1:]), s))
+    return out
+
+
+def convert_events(events, spec, cwd=None, press=None):
+    """[(hex key, frame)] newest first: each raw event converted on its own; keys the converter wrote anywhere
+    else are dated at the press. Returns (reads, error)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = os.path.join(tmp, "in"), os.path.join(tmp, "out")
+        os.makedirs(dst)
+        for i, (_, line) in enumerate(events):
+            os.makedirs(os.path.join(src, f"{i:05d}"))
+            with open(os.path.join(src, f"{i:05d}", "log.txt"), "w", encoding="utf-8") as f:
+                f.write(line + "\n")
+        err = run_converter(spec, src, dst, cwd)
+        if err:
+            return [], err
+        reads = []
+        for log in glob.glob(os.path.join(dst, "**", "*.txt"), recursive=True):
+            run = os.path.basename(os.path.dirname(log))
+            frame = events[int(run)][0] if run.isdigit() and int(run) < len(events) else press
+            for key in TEXT_KEY.findall(open(log, encoding="utf-8", errors="replace").read()):
+                reads.append((key.upper(), frame if frame is not None else 0))
+    return sorted(set(reads), key=lambda t: -t[1]), None
+
+
+def convert_report_text(d, spec, cwd=None, press=None):
+    """raw.txt -> text.conv.txt in report dir d. Returns (number of keys, error)."""
+    events = raw_events(os.path.join(d, "raw.txt"))
+    if not events:
+        return 0, None
+    reads, err = convert_events(events, spec, cwd, press)
+    if err:
+        return 0, err
+    with open(os.path.join(d, "text.conv.txt"), "w", encoding="utf-8") as f:
+        f.write("".join(f"TEXT {k} f{fr}\n" for k, fr in reads))
+    return len(reads), None
+
+
+def convert_session_log(stage, spec, cwd=None):
+    """A session's log.txt (raw lines) -> stage/conv/log.txt (TEXT keys): textcover.py and the tab's coverage find
+    it, mapped by the session's strings.tsv copy. Returns an error string or None."""
+    import tempfile
+    log = os.path.join(stage, "log.txt")
+    if not os.path.exists(log):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = os.path.join(tmp, "in", "session"), os.path.join(tmp, "out")
+        os.makedirs(src)
+        os.makedirs(dst)
+        shutil.copy(log, os.path.join(src, "log.txt"))
+        err = run_converter(spec, os.path.dirname(src), dst, cwd)
+        if err:
+            return err
+        keys = set()
+        for p in glob.glob(os.path.join(dst, "**", "*.txt"), recursive=True):
+            keys |= {k.upper() for k in TEXT_KEY.findall(open(p, encoding="utf-8", errors="replace").read())}
+    os.makedirs(os.path.join(stage, "conv"), exist_ok=True)
+    with open(os.path.join(stage, "conv", "log.txt"), "w", encoding="utf-8") as f:
+        f.write("".join(f"TEXT {k}\n" for k in sorted(keys)))
+    return None
 
 
 DICTATE_PS = r"""
@@ -464,13 +589,19 @@ def finalize(signal, inbox, ctx):
     for ext in SHOT_EXT[:3]:
         if os.path.exists(os.path.join(dest, "shot." + ext)):
             emu.to_png(os.path.join(dest, "shot." + ext))
+    conv = ctx.get("text_convert")
+    if conv:  # the project's converter names what the raw events show (NDS script pcs, table ids...)
+        _, err = convert_report_text(dest, conv, ctx.get("root"), meta["frame"])
+        if err:
+            print(f"report {n:03d}: {err} (raw.txt kept: humanqa.py retext {n} once it works)", flush=True)
     rep = {"n": n, "id": rid, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "note": "", "status": "open",
            "system": meta.get("system") or ctx.get("system") or "snes", "debugger": ctx.get("debugger", False),
            "rom": ctx["rom"], "rom_sha1": ctx["rom_sha1"], "strings": ctx["strings"], "ranges": ctx["ranges"],
            "hooks": ctx["hooks"], "vars": ctx.get("vars", []), "mask": ctx["mask"],
            "script_dir": os.path.abspath(ctx["script_dir"]), "frame": meta["frame"], "rewind_frame": meta.get("rewind_frame"),
-           "text": resolve_text(os.path.join(dest, "text.txt"), ctx["table"], meta["frame"], ctx["script_dir"],
-                                ctx["mask"]),
+           "text_convert": conv or None, "root": ctx.get("root"),
+           "text": resolve_text([os.path.join(dest, "text.txt"), os.path.join(dest, "text.conv.txt")], ctx["table"],
+                                meta["frame"], ctx["script_dir"], ctx["mask"]),
            "history": []}
     rep["similar"] = similar(inbox, rep, shot)
     if not ctx["no_prompt"]:
@@ -649,7 +780,10 @@ def cmd_play(a):
     ctx = {"rom": rom, "rom_sha1": sha1(rom), "strings": a.strings and os.path.abspath(a.strings),
            "ranges": ranges, "hooks": [os.path.abspath(h) for h in a.hook or []], "vars": a.var or [], "table": table,
            "script_dir": a.script_dir, "no_prompt": a.no_prompt, "mask": a.mask, "system": system,
-           "save_file": save_live, "debugger": bool(g.get("DEBUGGER"))}
+           "save_file": save_live, "debugger": bool(g.get("DEBUGGER")), "text_convert": a.text_convert,
+           "root": os.getcwd()}
+    if a.text_convert and not a.hook:
+        print("note: --text-convert maps what a --hook logs; without one there are no raw events", file=sys.stderr)
     how = {"psx": "click Report in the Human QA window (or press Insert)"}.get(system, f"press {a.hotkey}")
     print(f"playing {os.path.basename(rom)} ({system}): {how} in the game to report. Reports: {inbox}", flush=True)
     time.sleep(1.5)  # script windows open after the game window and take focus; raise the game after them
@@ -664,6 +798,8 @@ def cmd_play(a):
             done = p.poll() is not None
             for sig in sorted(glob.glob(os.path.join(stage, "*.json"))):
                 finalize(sig, inbox, ctx)
+                if a.text_convert:  # keep the tab's coverage current: what this session showed so far
+                    convert_session_log(stage, a.text_convert, ctx["root"])
             if os.path.exists(err):
                 print("Lua error (capture may have stopped):", open(err, encoding="utf-8").read().strip(), flush=True)
                 os.remove(err)
@@ -675,7 +811,43 @@ def cmd_play(a):
             emu.kill_tree(p)
         if cleanup:
             cleanup()
+        if a.text_convert:
+            err = convert_session_log(stage, a.text_convert, ctx["root"])
+            if err:
+                print(f"session coverage not converted: {err}", flush=True)
     print(f"session over. Save: {kept}" if kept and os.path.exists(kept) else "session over")
+    return 0
+
+
+def cmd_retext(a):
+    """Name the strings again: after adding a converter (reports filed before it keep their raw.txt), fixing one, or
+    rebuilding strings.tsv. Without N: every report, and every session's coverage log when there is a converter."""
+    inbox = os.path.abspath(a.inbox)
+    rs = [load_report(inbox, a.n)] if a.n else reports(inbox)
+    for r in rs:
+        d = report_dir(inbox, r["n"])
+        spec = a.text_convert or r.get("text_convert")
+        cwd = os.getcwd() if a.text_convert else (r.get("root") or os.getcwd())
+        note = ""
+        if spec and os.path.exists(os.path.join(d, "raw.txt")):
+            k, err = convert_report_text(d, spec, cwd, r["frame"])
+            note = f"  ({err})" if err else f"  ({k} keys from raw events)"
+            if not err:
+                r["text_convert"], r["root"] = spec, cwd
+        strings = a.strings or r.get("strings")
+        if strings and os.path.exists(strings):
+            r["strings"] = os.path.abspath(strings)
+            table = load_strings(strings, r.get("mask", NOMASK))
+            r["text"] = resolve_text([os.path.join(d, "text.txt"), os.path.join(d, "text.conv.txt")], table,
+                                     r["frame"], r.get("script_dir") or "script", r.get("mask", NOMASK))
+        else:
+            note += "  (no strings.tsv: --strings)"
+        save_report(inbox, r)
+        print(summary(r) + note)
+    if a.text_convert and not a.n:
+        for stage in sorted(glob.glob(os.path.join(inbox, "_incoming", "*", ""))):
+            err = convert_session_log(stage, a.text_convert, os.getcwd())
+            print(f"coverage {os.path.basename(os.path.dirname(stage))}: {err or 'converted'}")
     return 0
 
 
@@ -1064,7 +1236,10 @@ def main(argv=None):
     p.add_argument("rom")
     p.add_argument("--strings", help="id<TAB>hex address per string (build/strings.tsv)")
     p.add_argument("--ranges", help="text ROM ranges to hook, 'C3AA38-C3BE32 ...' (default: from --strings)")
-    p.add_argument("--hook", action="append", help="project Lua text hook logging 'TEXT <hex>' (repeatable)")
+    p.add_argument("--hook", action="append", help="project Lua text hook logging 'TEXT <hex>', or raw events for "
+                   "--text-convert (repeatable)")
+    p.add_argument("--text-convert", help="the project's converter from the hook's raw lines to strings.tsv keys: "
+                   "FILE.py:FUNCTION (called f(in_dir, out_dir)) or a command with {in} {out}")
     p.add_argument("--var", action="append", help="NAME=LUA global for the hooks, as emu.py --var (repeatable)")
     p.add_argument("--script-dir", default="script", help="where to look up string ids (default script/)")
     p.add_argument("--mask", type=lambda v: int(v, 0), default=NOMASK,
@@ -1101,6 +1276,11 @@ def main(argv=None):
     rg.add_argument("--rom", required=True)
     rg.add_argument("--emu")
     rg.add_argument("--inbox", default=argparse.SUPPRESS)
+    rt = sub.add_parser("retext", help="name the strings again (new converter, fixed converter, rebuilt strings.tsv)")
+    rt.add_argument("n", type=int, nargs="?")
+    rt.add_argument("--text-convert", help="as play --text-convert (default: the one each report was filed with)")
+    rt.add_argument("--strings", help="strings.tsv (default: the report's)")
+    rt.add_argument("--inbox", default=argparse.SUPPRESS)
     for name, hlp in (("rulings", "the user's wording notes with no ruling yet; --check: script lines that break one"),
                       ("rule", "record a report's wording note as a glossary rule (Phrasing table or Style rules)")):
         x = sub.add_parser(name, help=hlp)
@@ -1133,7 +1313,7 @@ def main(argv=None):
         import humanqa_ui
         return humanqa_ui.serve(a)
     return {"play": cmd_play, "watch": cmd_watch, "list": cmd_list, "show": cmd_show, "repro": cmd_repro,
-            "status": cmd_status, "regress": cmd_regress, "rulings": cmd_rulings, "rule": cmd_rule}[a.cmd](a)
+            "status": cmd_status, "regress": cmd_regress, "rulings": cmd_rulings, "rule": cmd_rule, "retext": cmd_retext}[a.cmd](a)
 
 
 if __name__ == "__main__":

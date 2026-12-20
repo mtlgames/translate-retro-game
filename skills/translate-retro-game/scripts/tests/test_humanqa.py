@@ -173,6 +173,89 @@ class Voice(unittest.TestCase):
             self.assertGreaterEqual(len(words & {"menu", "text", "cut", "off", "call", "captain", "instead"}), 5, text)
 
 
+CONVERTER = '''import sys
+from pathlib import Path
+
+
+def convert(logdir, outdir, tag=""):
+    """textcov.py's shape: every log.txt -> outdir/<run>/log.txt, keys only (no frames, sorted)."""
+    for log in sorted(Path(logdir).rglob("log.txt")):
+        keys = set()
+        for line in log.read_text(encoding="utf-8").splitlines():
+            f = line.split()
+            if len(f) == 2 and f[0] == "SCR":  # exact field count, as textcov.py checks
+                keys.add(0x10000000 + int(f[1], 16))
+        if keys:
+            d = outdir / (tag + str(log.parent.relative_to(logdir)).replace("\\\\", "/").replace("/", "__"))
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "log.txt").write_text("".join("TEXT %X\\n" % k for k in sorted(keys)), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    convert(Path(sys.argv[1]), Path(sys.argv[2]))
+'''
+
+
+class TextConvert(unittest.TestCase):
+    """Raw hook events (NDS script pcs, table ids) named through the project's own converter, both call forms."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        os.makedirs(Path(self.d, "tools"))
+        Path(self.d, "tools", "conv.py").write_text(CONVERTER, encoding="utf-8")
+        Path(self.d, "strings.tsv").write_text("rom.00A\t1000000A\nrom.00B\t1000000B\nmenu\t84B930\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_function_and_command_forms_keep_each_events_frame(self):
+        events = [(900, "SCR A"), (850, "TAB 201419C 7C"), (700, "SCR B"), (650, "SCR A")]
+        for spec in ("tools/conv.py:convert", f'"{sys.executable}" tools/conv.py {{in}} {{out}}'):
+            reads, err = humanqa.convert_events(events, spec, self.d, press=950)
+            self.assertIsNone(err, spec)
+            self.assertEqual(reads, [("1000000A", 900), ("1000000B", 700), ("1000000A", 650)], spec)
+        self.assertIn("no file", humanqa.convert_events(events, "tools/none.py:convert", self.d)[1])
+        self.assertIn("{in}", humanqa.convert_events(events, "python tools/conv.py", self.d)[1])
+
+    def test_report_named_at_filing_and_backfilled_by_retext(self):
+        inbox = os.path.join(self.d, "inbox")
+        stage = Path(inbox, "_incoming", "s")
+        stage.mkdir(parents=True)
+        Path(stage, "strings.tsv").write_text(Path(self.d, "strings.tsv").read_text())
+        Path(stage, "log.txt").write_text("humanqa ready\nSCR A\nTAB 201419C 7C\nSCR B\n")
+
+        def file_one(rid, frame, conv):
+            sheet.write_png(str(stage / f"{rid}.png"), 1, 1, [b"\0\0\0"])
+            (stage / f"{rid}.text.txt").write_text(f"TEXT 84B930 f{frame - 300}\n")
+            (stage / f"{rid}.raw.txt").write_text(f"f{frame - 10}\tSCR B\nf{frame - 40}\tSCR A\n")
+            (stage / f"{rid}.json").write_text(json.dumps({"id": rid, "frame": frame, "rewind_frame": None}))
+            ctx = {"rom": "b.nds", "rom_sha1": "0" * 40, "strings": str(Path(self.d, "strings.tsv")), "ranges": None,
+                   "hooks": [], "vars": [], "table": humanqa.load_strings(str(Path(self.d, "strings.tsv"))),
+                   "script_dir": self.d, "no_prompt": True, "mask": humanqa.NOMASK, "text_convert": conv,
+                   "root": self.d}
+            return humanqa.finalize(str(stage / f"{rid}.json"), inbox, ctx)
+        r1 = file_one("s_f0001000", 1000, "tools/conv.py:convert")
+        self.assertEqual([(t["id"], t["frames_before"]) for t in r1["text"]],
+                         [("rom.00B", 10), ("rom.00A", 40), ("menu", 300)])  # converted and Lua reads, merged
+        self.assertEqual(r1["text_convert"], "tools/conv.py:convert")
+        r2 = file_one("s_f0002000", 2000, None)  # filed before the project had a converter: raw.txt kept
+        self.assertEqual([t["id"] for t in r2["text"]], ["menu"])
+        self.assertTrue(Path(humanqa.report_dir(inbox, 2), "raw.txt").exists())
+        cwd = os.getcwd()
+        os.chdir(self.d)
+        try:
+            r = run(SCRIPTS / "humanqa.py", "--inbox", inbox, "retext", "--text-convert", "tools/conv.py:convert")
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t["id"] for t in humanqa.load_report(inbox, 2)["text"]], ["rom.00B", "rom.00A", "menu"])
+        # the session's coverage log, converted beside it: the tab counts what this session showed
+        self.assertIn("coverage s: converted", r.stdout)
+        import humanqa_ui
+        cov = humanqa_ui.coverage(inbox, str(Path(self.d, "strings.tsv")), humanqa.NOMASK)
+        self.assertEqual(cov["seen"], 2)
+
+
 class Noting(unittest.TestCase):
     def test_report_waits_for_its_note_only_while_the_session_lives(self):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -350,14 +433,25 @@ class Capture(unittest.TestCase):
         rom[0x7FFC:0x7FFE] = (0x8000).to_bytes(2, "little")
         with tempfile.TemporaryDirectory() as d:
             Path(d, "t.sfc").write_bytes(rom)
+            # a project hook of each kind: an old one logging a raw line once per run, a new one using L.event
+            Path(d, "hook.lua").write_text(
+                "local seen = {}\nL.on_frame(function(f)\n"
+                "  if f == 20 and not seen.x then seen.x = true; L.log('SCR 8D0') end\n"
+                "  if f == 30 or f == 45 then if L.event then L.event('TAB 201419C 7C') end end\nend)\n")
             r = run(SCRIPTS / "emu.py", "t.sfc", "--out", "out", "--frames", "80", "--script",
                     SCRIPTS / "lua" / "humanqa_core.lua", "--script", SCRIPTS / "lua" / "humanqa.lua", "--var", "SESSION='t'", "--var", "REPORT_AT={[50]=true}",
-                    "--var", "RING_EVERY=10", "--var", "MIN_BACK=15", "--var", "QA_RANGES='848000-84FFFF'", cwd=d)
+                    "--var", "RING_EVERY=10", "--var", "MIN_BACK=15", "--var", "QA_RANGES='848000-84FFFF'",
+                    "--script", "hook.lua", cwd=d)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = Path(d, "out")
             meta = json.loads((out / "t_f0000050.json").read_text())
             self.assertEqual((meta["frame"], meta["rewind_frame"]), (50, 30))
             self.assertIn("TEXT 84B930", (out / "t_f0000050.text.txt").read_text())
+            # raw events, newest frame each (L.event at 45 refreshed 30); log.txt has each line once, as before
+            self.assertEqual((out / "t_f0000050.raw.txt").read_text().splitlines(),
+                             ["f45\tTAB 201419C 7C", "f20\tSCR 8D0"])
+            log = (out / "log.txt").read_text()
+            self.assertEqual((log.count("TAB 201419C 7C"), log.count("SCR 8D0")), (1, 1))
             route = (out / "t_f0000050.route.txt").read_text().split()
             self.assertEqual(sum(int(n) for n in route[0::2]), 20)
             r = run(SCRIPTS / "emu.py", "t.sfc", "--out", "rep", "--state-in", out / "t_f0000050.rewind.mss",

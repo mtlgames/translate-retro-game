@@ -57,8 +57,7 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
   On PS1 any range or hook starts PCSX-Redux with its debugger (read hooks are breakpoints): slower, still playable.
 - Compressed or RAM-buffered text, or keys that aren't addresses: pass the project's text hook with `--hook` and its
   globals with `--var` (`--var "RANGES='...'"`). Any `TEXT <hex>` line it logs counts, or it can call `L.text(key)`.
-  A hook that logs each key only once (a `seen` table, as coverage probes do) gives only the first read of each string
-  in the session: a line shown again later is not named again. Prefer one that calls `L.text` on every read.
+  A hook that logs raw events that a project tool maps to string ids needs `--text-convert` too (§Hooks with a converter).
 - Run it as a background task: it prints `REPORT NNN ...` per report and exits when the user closes the emulator.
 - Tell the user: play normally, press Insert on anything wrong (PS1: or click **Report issue**), type a line, Enter
   (Esc = no note, Discard = pressed by accident). Keep the script window open (Mesen's and DeSmuME's Lua windows):
@@ -69,6 +68,39 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
 - Key mappings are the user's own: copied from the project Mesen's `settings.json`, DeSmuME's `desmume.ini`, or
   PCSX-Redux's portable settings (used in place). The session's save is kept in `work/qa/human/_run/<session>/` (the
   next session's `--sav`). PS1 needs a memory card: `--sav CARD.mcd`, else a copy of the emulator's `memcard1.mcd`.
+- DeSmuME stops on a modal "savestate does not match the ROM" box when `--state` comes from another build: use a state
+  saved on this build, or `--sav`.
+
+### Hooks with a converter (NDS and other games whose text keys need a lookup)
+
+Some coverage hooks can't name a string in Lua: they log what the CPU touched (`SCR 8D0`, `TAB 201419C 7C`, `PTR ...`)
+and a project tool (`tools/textcov.py`) maps those lines to `strings.tsv` keys afterwards. Pass that tool and humanqa
+maps each report's reads, and the session's coverage, through it:
+
+```
+humanqa.py play build/GAME.nds --strings build/strings.tsv --hook tools/lua/textlog.lua \
+    --text-convert tools/textcov.py:convert
+```
+
+- `--text-convert FILE.py:FUNC` calls `FUNC(in_dir, out_dir)` (both `Path`, with FILE's folder on `sys.path`); any
+  other value is a command with `{in}` and `{out}` (`"python tools/conv.py {in} {out}"`), run from the project root.
+  Contract, the one `textcov.convert` already has: each `log.txt` under `in_dir` (any depth) becomes a `log.txt`
+  under `out_dir` (any name) holding `TEXT <key>` lines. Existing converters work unchanged.
+- Each raw line the hook logs is a raw event (`L.log` lines other than `TEXT`, or `L.event(line)`). A report keeps the
+  events before the press in `raw.txt` (`f<frame><TAB>line`, newest first); humanqa gives the converter one event per
+  folder so each key keeps its frame, and writes `text.conv.txt` beside `text.txt`. `show N` names keys from both.
+- A converter that fails or is missing doesn't lose the report: it prints `raw.txt kept: humanqa.py retext N`. Fix
+  it, then `humanqa.py retext N --text-convert SPEC` (one report) or `humanqa.py retext --text-convert SPEC` (every
+  report that has raw events, and every session's coverage). The tab replays with the report's converter.
+- Coverage: the session's raw log is converted to `_incoming/<session>/conv/log.txt` after each report and at exit,
+  so the tab's `seen` pill and `textcover.py work/qa/human/_incoming` count it.
+- Old hooks find project files from `OUT` (the `work/` folder's parent: `OUT:match("^(.*)[/\\]work[/\\]")`). Keep
+  the inbox under `work/` (the default `work/qa/human`); with `--inbox` elsewhere, pass the path the hook wants
+  (`--var "PTR_JSON='C:/.../script/arm9/ptr.json'"`). New hooks use `ROOT` (the project root, with a trailing `/`).
+- A hook that logs each line once (a `seen` table, as coverage probes do) names a string only the first time the
+  session reads it; a line shown again later is missing from the report. When writing or updating a hook for play,
+  log every read with `if L.event then L.event(line) else once(line) end`: `L.event` exists only under humanqa,
+  so `emu.py` runs keep their once-per-run log, and humanqa keeps log.txt to one line per event.
 
 ## Pick up reports
 

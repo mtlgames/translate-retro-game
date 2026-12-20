@@ -67,6 +67,8 @@ def play_argv(inbox, rom, extra, report=None):
             argv += ["--strings", report["strings"]]
         for h in report.get("hooks") or []:
             argv += ["--hook", h]
+        if report.get("text_convert") and not any(a.startswith("--text-convert") for a in extra):
+            argv += ["--text-convert", report["text_convert"]]
         for v in report.get("vars") or []:
             argv += [f"--var={v}"]
         if report.get("ranges") and not report.get("hooks"):
