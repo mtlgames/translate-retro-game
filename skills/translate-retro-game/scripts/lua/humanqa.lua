@@ -28,9 +28,14 @@ emu.addEventCallback(L.safe(function()
   inputs[L.frame] = #on > 0 and table.concat(on, "+") or nil
 end), emu.eventType.inputPolled)
 
-local function note_text(addr) textLast[addr] = L.frame end
-L.text = note_text  -- a project text hook (compressed or RAM-buffered text) may call L.text(id) directly
 local log0 = L.log
+-- First read of each address this session also goes to log.txt as textcover.py reads it ("TEXT <hex> f<frame>"):
+-- the Orca tab's coverage counts what people have seen across sessions.
+local function note_text(addr)
+  if not textLast[addr] then log0(string.format("TEXT %X f%d", addr, L.frame)) end
+  textLast[addr] = L.frame
+end
+L.text = note_text  -- a project text hook (compressed or RAM-buffered text) may call L.text(id) directly
 function L.log(s)  -- probes and project hooks log "TEXT <hex>": keep the recency, not the line
   local a = tostring(s):match("^TEXT (%x+)")
   if a then note_text(tonumber(a, 16)) else log0(s) end

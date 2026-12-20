@@ -99,6 +99,14 @@
     max-width: 1040px; }
   .hist { font-size: 12px; border-left: 2px solid var(--line); padding-left: 10px; }
   .hist div { margin: 4px 0; } .hist .who { color: var(--dim); font: 11px var(--mono); margin-right: 6px; }
+  .grp { display: grid; grid-template-columns: 90px 1fr 74px; gap: 8px; align-items: center; padding: 5px 0;
+    border-bottom: 1px solid var(--line); cursor: pointer; }
+  .grp code { font: 12px var(--mono); }
+  .bar { height: 7px; background: var(--raise); border-radius: 4px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--verified); }
+  .grp .num { text-align: right; color: var(--dim); font-size: 12px; }
+  .unseen { grid-column: 1 / -1; font: 11.5px var(--mono); color: var(--dim); display: none; padding: 2px 0 6px; }
+  .grp.open .unseen { display: block; }
   .toast { position: fixed; bottom: 14px; right: 14px; background: var(--raise); border: 1px solid var(--line);
     padding: 8px 12px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; } .toast.err { border-color: var(--bad); color: #ffb4a8; }
@@ -113,6 +121,7 @@
   <button id="stop" class="warn">Stop</button>
   <button id="logBtn">Log</button>
   <span class="spacer"></span>
+  <button class="pill" id="cov" title="Strings seen in play sessions" style="border:none">coverage</button>
   <span class="pill" id="conn">connecting...</span>
 </header>
 <pre id="log"></pre>
@@ -204,7 +213,31 @@ function render() {
   renderDetail();
 }
 
+let COV = null, openGroups = new Set();
+async function pollCoverage() {
+  try {
+    COV = await (await fetch("/api/coverage", {cache: "no-store"})).json();
+    $("cov").textContent = COV.error ? "no coverage" : `seen ${COV.seen}/${COV.total} strings`;
+    if (sel === "cov") renderCoverage();
+  } catch (e) {}
+  setTimeout(pollCoverage, 10000);
+}
+function renderCoverage() {
+  if (!COV) return;
+  if (COV.error) { $("detail").innerHTML = `<div class="empty">${esc(COV.error)}</div>`; return; }
+  const pct = COV.total ? Math.round(100 * COV.seen / COV.total) : 0;
+  $("detail").innerHTML = `<h2>Coverage <span class="st verified">${pct}%</span></h2>
+    <div class="meta">${COV.seen} of ${COV.total} strings in <code>${esc(base(COV.strings))}</code> shown in a play session
+      (first byte read). Least-seen groups first; click one for the ids nobody has seen yet.</div>
+    ${COV.groups.map(g => `<div class="grp ${openGroups.has(g.name) ? "open" : ""}" data-g="${esc(g.name)}">
+      <code>${esc(g.name)}</code><div class="bar"><i style="width:${(100 * g.seen / g.total).toFixed(1)}%"></i></div>
+      <span class="num">${g.seen}/${g.total}</span>
+      <div class="unseen">${g.unseen.map(esc).join("  ")}${g.total - g.seen > g.unseen.length ? "  ..." : ""}</div></div>`).join("")}`;
+  lastDetail = "";
+}
+
 function renderDetail() {
+  if (sel === "cov") return renderCoverage();
   const r = S && S.reports.find(x => x.n === sel);
   if (!r) return;
   const key = r.n + JSON.stringify(r);
@@ -245,6 +278,9 @@ function renderDetail() {
     ${repro ? `<section class="cmp"><h3>Agent's replay</h3>
       <div class="cap"><span>what you saw</span><span>${esc(base(repro.rom))} · ${esc(repro.verdict)} · ${esc(repro.at.slice(5, 16))}</span></div>
       <img src="/files/${r.n}/${esc(repro.compare)}?t=${encodeURIComponent(repro.at)}" alt=""></section>` : ""}
+    ${r.accepted ? `<section class="cmp"><h3>Accepted frame</h3>
+      <div class="cap"><span>${esc(base(r.accepted.rom))} · ${esc(r.accepted.at.slice(5, 16))} · regress holds later builds to this</span></div>
+      <img src="/files/${r.n}/accepted.png" style="width:512px" alt=""></section>` : ""}
     <section><h3>Strings on screen</h3>${strings}</section>
     ${hist ? `<section><h3>History</h3><div class="hist">${hist}</div></section>` : ""}
     <section class="row">
@@ -286,6 +322,8 @@ function bindShot(r) {
 
 document.addEventListener("click", async e => {
   const f = e.target.closest("[data-f]"); if (f) { filter = f.dataset.f; render(); return; }
+  if (e.target.closest("#cov")) { sel = "cov"; render(); renderCoverage(); return; }
+  const g = e.target.closest(".grp"); if (g) { const k = g.dataset.g; openGroups.has(k) ? openGroups.delete(k) : openGroups.add(k); g.classList.toggle("open"); return; }
   const c = e.target.closest(".card"); if (c) { sel = +c.dataset.n; lastDetail = ""; render(); return; }
   const a = e.target.closest("[data-act]"); if (!a || !S) return;
   const r = S.reports.find(x => x.n === sel), act = a.dataset.act, d = drafts[sel] || {};
@@ -306,6 +344,7 @@ $("logBtn").onclick = () => { $("log").classList.toggle("show"); };
 window.onresize = drawBox;
 document.addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") setTimeout(renderDetail, 0); });
 poll();
+pollCoverage();
 </script>
 </body>
 </html>

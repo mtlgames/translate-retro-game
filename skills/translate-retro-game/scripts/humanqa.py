@@ -9,7 +9,8 @@
     python -X utf8 humanqa.py show N
     python -X utf8 humanqa.py repro N [--rom NEW.sfc]  replay the report headless; compare with what the player saw
     python -X utf8 humanqa.py status N open|fixing|fixed|verified|wontfix|dup [--note TEXT] [--by agent|user]
-    python -X utf8 humanqa.py serve [--orca] [--rom BUILD] [--port 8765] [--play-arg=--strings=build/strings.tsv]..
+    python -X utf8 humanqa.py regress --rom NEW.sfc  verified reports replayed on a build vs their accepted frames
+    python -X utf8 humanqa.py serve [--orca] [--strings build/strings.tsv] [--rom BUILD] [--port 8765] [--play-arg=--strings=build/strings.tsv]..
                                     the Orca tab (humanqa_ui.py): sessions, report feed, before/after, accept or
                                     send back; each user action lands in history (by=user) and watch prints it
 
@@ -321,6 +322,8 @@ def cmd_play(a):
     os.makedirs(stage)
     os.makedirs(rundir)
     table = load_strings(a.strings, a.mask)
+    if a.strings and os.path.exists(a.strings):  # textcover.py maps this session's log by it after rebuilds move text
+        shutil.copy(a.strings, os.path.join(stage, "strings.tsv"))
     if a.strings and not table:
         print(f"warning: no addresses in {a.strings}: reports will carry no string ids", file=sys.stderr)
     # with a project hook, strings.tsv keys need not be CPU addresses (block keys, ids): the hook owns detection
@@ -501,10 +504,70 @@ def cmd_repro(a):
     return 0
 
 
+def snapshot_accepted(inbox, r):
+    """On verify: keep the frame the user accepted (the newest repro, on a fix build if any) as NNN/accepted.png.
+    regress replays the report on later builds against it. Without a repro there is nothing to hold a build to."""
+    reps = r.get("repros") or []
+    p = next((x for x in reversed(reps) if not x["same"]), reps[-1] if reps else None)
+    d = report_dir(inbox, r["n"])
+    final = p and os.path.join(d, os.path.dirname(p["compare"]), "final.png")
+    if not final or not os.path.exists(final):
+        r.pop("accepted", None)
+        return None
+    shutil.copy(final, os.path.join(d, "accepted.png"))
+    r["accepted"] = {"rom": p["rom"], "sha1": p["sha1"], "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    return r["accepted"]
+
+
+def cmd_regress(a):
+    """Replay every verified report with an accepted frame on a build; exit 1 when any frame changed."""
+    inbox = os.path.abspath(a.inbox)
+    rom = os.path.abspath(a.rom)
+    cases = [r for r in reports(inbox) if r["status"] == "verified" and r.get("accepted")]
+    skipped = [r["n"] for r in reports(inbox) if r["status"] == "verified" and not r.get("accepted")]
+    changed, failed = [], []
+    for r in cases:
+        d = report_dir(inbox, r["n"])
+        out = os.path.join(d, "regress", os.path.splitext(os.path.basename(rom))[0])
+        argv = [rom, "--out", out, "--state-in", os.path.join(d, "rewind.mss"), "--route", os.path.join(d, "route.txt")]
+        for h in r.get("hooks") or []:
+            argv += ["--script", h]
+        for v in r.get("vars") or []:
+            argv += ["--var", v]
+        if a.emu:
+            argv += ["--emu", a.emu]
+        rc = emu.main(argv)
+        final = os.path.join(out, "final.png")
+        if rc != 0 or not os.path.exists(final):
+            failed.append(r["n"])
+            print(f"REGRESS {r['n']:03d} run failed (exit {rc}): {out}")
+            continue
+        acc = sheet.read_png(os.path.join(d, "accepted.png"))
+        now = sheet.read_png(final)
+        diff = sheet.diff(acc, now)
+        if diff:
+            w, h, _, rows = sheet.side(acc, now)
+            sheet.write_png(os.path.join(out, "compare.png"), w, h, rows)
+            changed.append(r["n"])
+            print(f"REGRESS {r['n']:03d} changed ({diff:.1%} of pixels) vs the frame accepted on "
+                  f"{os.path.basename(r['accepted']['rom'])}: {os.path.join(out, 'compare.png')} (left: accepted)")
+        else:
+            print(f"REGRESS {r['n']:03d} same as accepted")
+    if skipped:
+        print(f"verified without an accepted frame (no repro before verify), not checked: {skipped}")
+    print(f"{len(cases) - len(changed) - len(failed)}/{len(cases)} verified reports unchanged on {os.path.basename(rom)}")
+    if changed:
+        print("A change is not always a regression (other text in the frame edited since): read each compare.png; "
+              "a real one goes back to open with humanqa.py status N open --note ...")
+    return 1 if changed or failed else 0
+
+
 def cmd_status(a):
     inbox = os.path.abspath(a.inbox)
     r = load_report(inbox, a.n)
     add_history(r, a.status, a.note, by=a.by)
+    if a.status == "verified":
+        snapshot_accepted(inbox, r)
     save_report(inbox, r)
     print(summary(r))
     return 0
@@ -550,9 +613,15 @@ def main(argv=None):
     st.add_argument("--note")
     st.add_argument("--by", default="agent", choices=("agent", "user"))
     st.add_argument("--inbox", default=argparse.SUPPRESS)
+    rg = sub.add_parser("regress", help="replay verified reports on a build, compare with the accepted frames")
+    rg.add_argument("--rom", required=True)
+    rg.add_argument("--emu")
+    rg.add_argument("--inbox", default=argparse.SUPPRESS)
     sv = sub.add_parser("serve", help="the Orca tab: report feed, before/after, accept or send back, play sessions")
     sv.add_argument("--rom", help="default build for 'Start session' (default: newest build/*.sfc)")
     sv.add_argument("--port", type=int, default=8765)
+    sv.add_argument("--strings", help="strings.tsv for the coverage panel (default: build/strings.tsv)")
+    sv.add_argument("--mask", type=lambda v: int(v, 0), default=NOMASK, help="as textcover.py --mask")
     sv.add_argument("--orca", action="store_true", help="open it in an Orca browser tab, split right")
     sv.add_argument("--play-arg", action="append", default=[],
                     help="extra play flag for sessions started from the tab, e.g. --play-arg=--strings=build/strings.tsv")
@@ -565,7 +634,7 @@ def main(argv=None):
         import humanqa_ui
         return humanqa_ui.serve(a)
     return {"play": cmd_play, "watch": cmd_watch, "list": cmd_list, "show": cmd_show, "repro": cmd_repro,
-            "status": cmd_status}[a.cmd](a)
+            "status": cmd_status, "regress": cmd_regress}[a.cmd](a)
 
 
 if __name__ == "__main__":

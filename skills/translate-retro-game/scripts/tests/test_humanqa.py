@@ -84,6 +84,38 @@ class Inbox(unittest.TestCase):
             self.assertIn("text b01", r.stdout)
 
 
+class AcceptAndCoverage(unittest.TestCase):
+    def test_verify_keeps_the_fix_builds_frame_and_coverage_groups_sessions(self):
+        import humanqa_ui
+        with tempfile.TemporaryDirectory() as d:
+            inbox = os.path.join(d, "inbox")
+            Inbox.stage(None, inbox, "s_f0000100", 100)
+            ctx = {"rom": "t.sfc", "rom_sha1": "0" * 40, "strings": None, "ranges": None, "hooks": [], "vars": [],
+                   "table": {}, "script_dir": d, "no_prompt": True, "mask": humanqa.NOMASK}
+            r = humanqa.finalize(os.path.join(inbox, "_incoming", "s", "s_f0000100.json"), inbox, ctx)
+            rd = humanqa.report_dir(inbox, 1)
+            for name, px in (("orig", b"\x01\x01\x01"), ("new", b"\x02\x02\x02")):
+                sheet.write_png(os.path.join(rd, "repro", name, "final.png"), 1, 1, [px])
+            r["repros"] = [{"rom": "new.sfc", "sha1": "n", "same": False, "compare": "repro/new/compare.png"},
+                           {"rom": "t.sfc", "sha1": "0", "same": True, "compare": "repro/orig/compare.png"}]
+            self.assertEqual(humanqa.snapshot_accepted(inbox, r)["rom"], "new.sfc")  # the fix build, not the newest
+            self.assertEqual(sheet.read_png(os.path.join(rd, "accepted.png"))[3][0], b"\x02\x02\x02")
+            r["repros"] = []
+            self.assertIsNone(humanqa.snapshot_accepted(inbox, r))
+            self.assertNotIn("accepted", r)
+            # coverage: two sessions; the old one mapped by its own strings.tsv copy (text moved since)
+            Path(d, "strings.tsv").write_text("r001_01\t848000\nr001_02\t848100\nb04_B930\t84B930\n")
+            for sess, log, strings in (("old", "TEXT 849000 f5\n", "r001_01\t849000\n"), ("new", "TEXT 84B930 f9\n", None)):
+                os.makedirs(os.path.join(inbox, "_incoming", sess))
+                Path(inbox, "_incoming", sess, "log.txt").write_text(log)
+                if strings:
+                    Path(inbox, "_incoming", sess, "strings.tsv").write_text(strings)
+            cov = humanqa_ui.coverage(inbox, str(Path(d, "strings.tsv")), humanqa.NOMASK)
+            self.assertEqual((cov["seen"], cov["total"]), (2, 3))
+            self.assertEqual([(g["name"], g["seen"], g["unseen"]) for g in cov["groups"]],
+                             [("r001", 1, ["r001_02"]), ("b04", 1, [])])
+
+
 class Tab(unittest.TestCase):
     """humanqa_ui (the Orca tab): user actions land in history with by=user and watch reports them."""
     def setUp(self):
@@ -131,6 +163,10 @@ class Tab(unittest.TestCase):
         self.assertEqual(self.call("/api/report/1", {"action": "reject"})[0], 400)  # sending back needs a reason
         self.assertEqual(self.call("/api/report/1", {"action": "box", "box": [1, 2]})[0], 400)
         self.assertEqual(self.call("/api/report/1", {"action": "verify"}, origin="https://evil.example")[0], 403)
+        rebound = self.urllib.Request(self.url + "/api/state", headers={"Host": "evil.example:8765"})
+        with self.assertRaises(Exception) as cm:  # DNS rebinding: same IP, foreign Host
+            self.urllib.urlopen(rebound)
+        self.assertEqual(getattr(cm.exception, "code", None), 403)
         self.assertEqual(self.call("/api/session", {"action": "start", "rom": "C:/Windows/notepad.exe"})[0], 400)
         r = humanqa.load_report(self.inbox, 1)
         humanqa.add_history(r, "fixed", "shortened")

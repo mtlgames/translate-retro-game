@@ -12,7 +12,7 @@ sys.path.insert(0, HERE)
 import emu  # noqa: E402
 import humanqa as hq  # noqa: E402
 
-FILE = re.compile(r"^(shot\.png|repro/[\w.-]+/(compare|final)\.png)$")
+FILE = re.compile(r"^(shot\.png|accepted\.png|(repro|regress)/[\w.-]+/(compare|final)\.png)$")
 
 
 class Session:
@@ -86,6 +86,29 @@ def check_build(report, default_rom):
     return default_rom or report["rom"]
 
 
+def coverage(inbox, strings, mask):
+    """Strings people have seen across every play session (each session's log.txt, mapped by the strings.tsv copied
+    beside it), grouped by id prefix (r001_0141 -> r001) with the unseen ids of each group."""
+    import textcover
+    if not strings or not os.path.exists(strings):
+        return {"error": "no strings.tsv: serve --strings build/strings.tsv"}
+    table = textcover.load(strings, mask)
+    logs = os.path.join(inbox, "_incoming")
+    seen = set().union(*textcover.shown(logs, table, mask).values()) if os.path.isdir(logs) else set()
+    seen &= set(table)
+    groups = {}
+    for i in table:
+        g = groups.setdefault(re.split(r"[_.:-]", i, maxsplit=1)[0], {"seen": 0, "total": 0, "unseen": []})
+        g["total"] += 1
+        if i in seen:
+            g["seen"] += 1
+        elif len(g["unseen"]) < 50:
+            g["unseen"].append(i)
+    order = sorted(groups.items(), key=lambda kv: (kv[1]["seen"] / kv[1]["total"], kv[0]))
+    return {"strings": strings, "seen": len(seen), "total": len(table),
+            "groups": [{"name": k, **v} for k, v in order]}
+
+
 def make_handler(inbox, session, opts):
     page = os.path.join(HERE, "humanqa_ui.html")
 
@@ -105,7 +128,17 @@ def make_handler(inbox, session, opts):
         def json(self, obj, code=200):
             self.send(code, json.dumps(obj, ensure_ascii=False))
 
+        def local_host(self):
+            """DNS rebinding: a page on evil.example re-pointed at 127.0.0.1 reaches us same-origin but still sends
+            Host: evil.example. Answer only requests addressed to this server by its local name."""
+            if self.headers.get("Host") in (f"127.0.0.1:{opts.port}", f"localhost:{opts.port}"):
+                return True
+            self.send(403, "wrong Host", "text/plain")
+            return False
+
         def do_GET(self):
+            if not self.local_host():
+                return
             path = self.path.split("?")[0]
             if path == "/":
                 return self.send(200, open(page, "rb").read(), "text/html; charset=utf-8")
@@ -113,6 +146,9 @@ def make_handler(inbox, session, opts):
                 roms = builds()
                 return self.json({"inbox": inbox, "reports": hq.reports(inbox), "session": session.state(),
                                   "roms": roms, "default_rom": opts.rom or (roms[0] if roms else None)})
+            if path == "/api/coverage":
+                strings = opts.strings or ("build/strings.tsv" if os.path.exists("build/strings.tsv") else None)
+                return self.json(coverage(inbox, strings and os.path.abspath(strings), opts.mask))
             m = re.match(r"^/files/(\d{1,4})/(.+)$", path)
             if m and FILE.match(m.group(2)):
                 f = os.path.join(hq.report_dir(inbox, m.group(1)), *m.group(2).split("/"))
@@ -125,6 +161,8 @@ def make_handler(inbox, session, opts):
             return json.loads(self.rfile.read(n) or b"{}") if n < 1 << 20 else {}
 
         def do_POST(self):
+            if not self.local_host():
+                return
             if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{opts.port}",
                                                   f"http://localhost:{opts.port}"):
                 return self.json({"error": "cross-origin request refused"}, 403)  # no other page drives this
@@ -146,6 +184,7 @@ def make_handler(inbox, session, opts):
             act, note = b.get("action"), str(b.get("note") or "").strip()
             if act == "verify":
                 hq.add_history(r, "verified", note, by="user")
+                hq.snapshot_accepted(inbox, r)
             elif act == "reject":
                 if not note:
                     return self.json({"error": "say what is still wrong"}, 400)

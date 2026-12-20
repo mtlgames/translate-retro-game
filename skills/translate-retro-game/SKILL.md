@@ -96,7 +96,7 @@ When the user wants to play a SNES build and point at problems, run a `humanqa.p
 | `freeze.py` | States that freeze or go black on a short route |
 | `play.py` | Turn-by-turn play from the last savestate, one shot per call: the playtester's controller (`assets/playtester-brief.md`) |
 | `record.py` / `replay.py` | PS1: record a human playthrough, replay it headless on any build |
-| `humanqa.py` + `lua/humanqa.lua` | SNES/Mesen: the user plays in the Mesen window and presses Insert on each problem; each report has shot, note, states, replay route and the strings read last; `watch`, `show`, `repro`, `status` for the fix loop; `serve --orca` opens the Orca tab where the user starts sessions, accepts fixes or sends them back (`references/human-qa.md`) |
+| `humanqa.py` + `lua/humanqa.lua` | SNES/Mesen: the user plays in the Mesen window and presses Insert on each problem; each report has shot, note, states, replay route and the strings read last; `watch`, `show`, `repro`, `status` for the fix loop; `serve --orca` opens the Orca tab where the user starts sessions, accepts fixes or sends them back and sees which strings nobody has played yet; `regress --rom NEW` replays verified fixes (`references/human-qa.md`) |
 | `s9x_state.py` + `lua/probes/s9x_load.lua` | Run a player's Snes9x/RetroArch state in Mesen |
 | `lua/probes/` | `watch`, `ramdump`, `ppudump`, `snes_romreads`, `snes_dmalog`, `textcover`, `drawlog` (`emulator-qa.md` §Hooks) |
 | `sheet.py` | Contact sheets, crops, zoom, compare |

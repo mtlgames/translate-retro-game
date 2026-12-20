@@ -84,6 +84,28 @@ humanqa.py repro N --rom build/NEW.sfc   # same input on the fixed build: repro/
 - Ask the user to check a fix in place: `humanqa.py play build/NEW.sfc --report N` starts from that report's rewind
   state (it warns when the state comes from another build).
 
+## Regressions
+
+When the user verifies a fix (tab or `status N verified --by user`), the frame of the newest repro on a fix build
+is kept as `NNN/accepted.png`. Before handing over a build, and in the release chain if the project wants it:
+
+```
+humanqa.py regress --rom build/NEW.sfc      # every verified report replayed; exit 1 when any frame changed
+```
+
+A changed frame writes `regress/<rom>/compare.png` (left: accepted). It is not always a regression: other text in
+the same frame may have been edited since. Read each one; a real regression goes back with `status N open --note`.
+Verify only after a repro on the fix build, or the report has no accepted frame and regress skips it (it says so).
+
+## Coverage
+
+Sessions log the first read of each text address to `_incoming/<session>/log.txt` with a copy of `strings.tsv`
+beside it, the layout `textcover.py` reads (old sessions keep counting by id after rebuilds move text). The tab's
+`seen N/M strings` pill opens the least-seen id groups (prefix before `_`) with their unseen ids: point the user
+there. `serve --strings` names the file (default `build/strings.tsv`). Same report from the CLI:
+`textcover.py work/qa/human/_incoming build/strings.tsv`. Human coverage adds to the tour's coverage; it doesn't
+replace the `textcover.py` gate.
+
 ## Files
 
 `INBOX` = `work/qa/human/` (`--inbox`). Per report `NNN/`: `shot.png`, `now.mss`, `rewind.mss`, `route.txt` (emu.py
