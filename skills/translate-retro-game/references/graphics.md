@@ -10,6 +10,8 @@ Warp (debug tool) to the mid-game-only screens, the ones that get missed: chapte
 
 A tour only sees what it visits, so also run a **static sweep**: `tiles.py sweep ROM [BLOCKDIR ..] --fmt snes4,gba4 --out work/sweep` (BLOCKDIR = decompressed blocks or unpacked image files). Keep a linear format (`gba4`/`gba8`) in `--fmt` even on planar hardware: some games store linear 4bpp and convert after decompression, and those blocks look like noise in planar sheets. Give the sheets in chunks to read-only reviewer subagents that list every Japanese cell (`index.tsv` gives each cell's offset), and read `skipped.tsv`. Tour-only surveys missed sprite tags (`Ⓑ➔もどる`), result labels and name-entry keyboards; sweeps miss sprite lettering (1D OBJ tiles lie in sprite order, never reading as a word) and deduplicated stage tilesets (render their room maps with `tiles.py map`). From a player's screenshot alone: downsample it to native size and match its 8×8 tiles by colour pattern.
 
+**OCR backstop (optional, zero tokens):** `$SKILL/scripts/ocr_jp.py DIR..` flags tour frames and sweep/texture PNGs that still read as Japanese (local rapidocr on CPU, ~0.5-1.5 s a frame; without it, it says so and only drops blank frames). Measured: 81 of 87 Japanese frames flagged across SNES/PS1/NDS, 0 of 67 English frames. It misses short pure-kana lines, so it narrows the reviewers' list, never replaces them. Run it on the phase-8 tour too: any flagged English-build frame is Japanese left in graphics.
+
 **Done when** every Japanese-on-screen element from the marker tour and the static sweep is either a known string or a row in that list.
 
 ## Find the source

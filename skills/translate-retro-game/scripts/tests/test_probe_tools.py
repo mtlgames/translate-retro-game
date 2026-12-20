@@ -254,6 +254,20 @@ class PatchAudit(unittest.TestCase):
         r = run(SCRIPTS / "patchaudit.py", self.tmp / "o.bin", self.tmp / "g.bps")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_xdelta_counts_stay_sector_aligned_across_chunks(self):
+        # dk4 PS1: 16 MiB chunks split a 2352-byte sector, every later count shifted and 688 blocks failed as verbatim
+        import patchaudit
+        built = bytes(range(1, 256)) * 36 + b"\0" * (4 * 2352 - 255 * 36)  # 4 raw sectors, the last mostly zero
+        (self.tmp / "o.bin").write_bytes(b"\0" * len(built)), (self.tmp / "t.bin").write_bytes(built)
+        decode, chunk = patchaudit.xdelta_decode, patchaudit.CHUNK
+        patchaudit.xdelta_decode = lambda exe, src, patch, out: Path(out).write_bytes(built)  # all of it carried
+        patchaudit.CHUNK = 5000
+        try:
+            per, _ = patchaudit.carried_xdelta("xdelta3", self.tmp / "o.bin", None, self.tmp / "t.bin", self.tmp)
+        finally:
+            patchaudit.xdelta_decode, patchaudit.CHUNK = decode, chunk
+        self.assertEqual(per, [sum(1 for b in built[i:i + 2352] if b) for i in range(0, len(built), 2352)])
+
     @unittest.skipUnless(__import__("shutil").which("xdelta3"), "xdelta3 not on PATH")
     def test_xdelta_reencrypted_move_counts_as_carried(self):
         moved = bytes(b ^ 0x5A for b in self.orig[:0x40000])  # a moved, re-encrypted block: new bytes to xdelta

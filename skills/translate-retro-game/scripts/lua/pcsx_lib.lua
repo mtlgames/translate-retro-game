@@ -4,14 +4,20 @@
 -- pixels); emu.py converts them to PNG. Files go through Support.File (PCSX-Redux's own file API).
 L = { frame = 0 }
 
--- QA runs: no audio, and the SPU-paced emulation speed raised to 8x real time
--- (not LIVE: humanqa.py's sessions are a person playing at real speed with sound)
-if not LIVE then pcall(function() PCSX.settings.spu.Mute = true; PCSX.settings.spu.Speed = 8 end) end
+-- QA runs: no audio, and no SPU-paced speed limit (Speed 0 = unbounded; 8x had runs waiting on the audio device).
+-- The QA fork's -headless has no audio device at all.
+-- Not LIVE: humanqa.py's sessions are a person playing at real speed with sound.
+if not LIVE then pcall(function() PCSX.settings.spu.Mute = true; PCSX.settings.spu.Speed = 0 end) end
 
 local logf = Support.File.open(OUT .. "log.txt", "TRUNCATE")
 local quitting = false
 function L.log(s) if not quitting then logf:write(tostring(s) .. "\n") end end  -- hooks can fire after quit
 function L.shot(name)
+  -- the QA fork writes the PNG itself (same pixels as emu.py's .psx conversion, a fraction of the CPU)
+  if PCSX.GPU.writeScreenShotPNG then
+    if not PCSX.GPU.writeScreenShotPNG(OUT .. name) then error("can't write " .. OUT .. name, 0) end
+    return
+  end
   local s = PCSX.GPU.takeScreenShot()
   local f = Support.File.open(OUT .. (name:gsub("%.png$", ".psx")), "TRUNCATE")
   f:write(string.char(s.width % 256, math.floor(s.width / 256), s.height % 256, math.floor(s.height / 256),
@@ -32,9 +38,9 @@ PAUSED = PCSX.Events.createEventListener("ExecutionFlow::Pause", function(ev)
     L.fail(string.format("emulator paused at frame %d, pc %08X (a game exception?)", L.frame, PCSX.getRegisters().pc % 2^32))
   end
 end)
--- Breakpoints need the debugger and the interpreter: emu.py --debugger. Keep the returned objects alive. The
--- invoker resumes the emulator (a hit pauses it) and returns true to keep the breakpoint: false removes it after
--- one hit (tested: a hook on 0x80000080 fired once in 400 frames with false, 1102 times with true).
+-- Breakpoints need emu.py --debugger (stock: the interpreter; the QA fork: the dynarec). Keep the returned objects
+-- alive. The invoker resumes the emulator (a hit pauses it) and returns true to keep the breakpoint: false removes it
+-- after one hit (tested: a hook on 0x80000080 fired once in 400 frames with false, 1102 times with true).
 local bps = {}
 local function bp(addr, kind, width, fn)
   if not DEBUGGER then error("L.on_exec/on_read/on_write require emu.py --debugger", 0) end

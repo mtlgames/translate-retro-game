@@ -71,7 +71,8 @@ def carried_xdelta(exe, orig, patch, built, tmp):
     bs, _ = block_size(built)
     per = []
     with open(out, "rb") as a, open(built, "rb") as b:
-        while ca := a.read(CHUNK):
+        # whole blocks per read: 16 MiB is not a multiple of 2352, and a split sector shifted every count after it
+        while ca := a.read(CHUNK // bs * bs):
             cb = b.read(len(ca))
             for i in range(0, len(ca), bs):
                 eq, both0 = zeros_both(ca[i:i + bs], cb[i:i + bs])

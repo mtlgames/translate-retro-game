@@ -109,8 +109,10 @@ When the user wants to play a build (SNES, GBA, NDS, PS1) and point at problems,
 | `textcover.py` | Strings no warp or tour reached (`emulator-qa.md` §Text coverage) |
 | `qa_gate.py` | Visual-QA and story-pass gate: manifest, reviewer chunks, verdicts, `scope` for re-tours, `--polish`. The guard blocks `gh release create` while it fails |
 | `review_agent.py` | One read-only review by the review agent when there are no subagents |
+| `ab.py` | Blinded A/B of two translations of the same batches (model pilot, prompt change) |
 | `vqa.py` | Visual-QA verdicts for `qa_gate.py` chunks through the review agent: batched, parallel, EN\|JP pairs. The controller reads verdicts, not sheets |
 | `jp_left.py` | Japanese left in the build (`--slots`, `--gba-ptrs`), or drawn at run time (`--log`) |
+| `ocr_jp.py` | Optional local OCR: which screenshots or graphics PNGs still read as Japanese (`graphics.md` §Survey) |
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
 | `iso9660.py`, `cpk.py`, `gim.py`, `sfo.py`, `showgim.py`, `typeset.py`, `jpscan.py` | PSP / disc image work (`references/platform-psp.md`) |

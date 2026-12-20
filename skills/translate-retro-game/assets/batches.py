@@ -1,10 +1,13 @@
 """Translation batches (docs/translator-brief.md): split untranslated text, check translator output, merge it back.
 
     python -X utf8 tools/batches.py split [--size 3500]   work/tl/bNNN.tsv and build/terms_bNNN.txt for untranslated JP
-    python -X utf8 tools/batches.py check [bNNN ...]      a batch's output; with no batch, all shipped English
+    python -X utf8 tools/batches.py check [bNNN ...] [--overflow-out FILE]   a batch's output; with no batch, all
+                                                          shipped English; FILE: only the lines over their box, for
+                                                          a fit agent to shorten and `fix` to apply
     python -X utf8 tools/batches.py merge bNNN ... [--overwrite]   check, then write the English into script/
-    python -X utf8 tools/batches.py fix FILE [--dry]      review fixes, id<TAB>English rows from any batches: check,
-                                                          then overwrite (--dry: check only)
+    python -X utf8 tools/batches.py fix FILE [--dry] [--since PAIRS]   review fixes, id<TAB>English rows from any
+                                                          batches: check, then overwrite (--dry: check only); --since:
+                                                          skip and list rows whose English changed after that pairs file
     python -X utf8 tools/batches.py lint                  whole script: check, and every JP line has English or a
                                                           script/keep_jp.txt line "id reason" (the one-command check)
     python -X utf8 tools/batches.py pairs bNNN ... --out FILE [--lang2 FIELD]   reviewer pairs file, +-2 context lines;
@@ -21,6 +24,7 @@ Batch TSV: id, speaker, form, limit, JP. Output: work/tl/bNNN.out.tsv, id<TAB>En
 (or bNNN.out.json, one {"id": "English"} object in the same order).
 """
 import csv
+import hashlib
 import json
 import re
 import sys
@@ -420,15 +424,39 @@ def check_all(entries, terms, strict):
     return 1 if bad else 0
 
 
+def overflow(path, rows, entries):
+    """id, limit, problem, JP, English for each line over its box: the fit agent's whole input, nothing that fits."""
+    out = [f"{i}\t{limit_label(entries[i])}\t{'; '.join(w)}\t{entries[i]['jp']}\t{en}" for i, en in rows
+           if i in entries and en and (w := width_problems(entries[i], en))]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(r + "\n" for r in out), encoding="utf-8", newline="\n")
+    print(f"{len(out)} lines over their box to {path}")
+
+
+def digest(en):
+    return hashlib.sha1(en.encode("utf-8")).hexdigest()[:10]
+
+
+def stale(rows, since):
+    """Rows whose English changed after the pairs file `since` was written (script first, else the batch output it
+    showed), and the fresh rest; a row the pairs file didn't cover counts as fresh."""
+    seen = dict(r[:2] for r in read_tsv(ROOT / f"{since}.hashes"))
+    now = {k: v for p in existing() for k, v in read_out(p.stem)}
+    now.update((k, e["en"]) for k, e in index().items() if e.get("en"))
+    old = [r for r in rows if r[0] in seen and digest(now.get(r[0], "")) != seen[r[0]]]
+    return old, [r for r in rows if r not in old]
+
+
 def pairs(names, out, lang2=None):
     """Reviewer pairs file: `>> id | JP` / EN for each batch entry, neighbours within 2 lines as context."""
     want, new = set(), {}
     for b in names:
         want |= {r[0] for r in read_tsv(TL / f"{b}.tsv")}
         new.update(read_out(b))
-    text = []
+    text, entries_by_key = [], {}
     for path, _, entries in docs():
         keys = [entry_key(e) for e in entries]
+        entries_by_key.update((k, e.get("en", "")) for k, e in zip(keys, entries))
         show = sorted({j for n, k in enumerate(keys) if k in want for j in range(max(0, n - 2), min(len(keys), n + 3))})
         if show:
             text.append(f"## {path.relative_to(SCRIPT).as_posix()}")
@@ -443,6 +471,10 @@ def pairs(names, out, lang2=None):
     text.append(f"## END - {len(want)} entries")  # reviewers stop after one Read pass; this tells them they did
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
+    # the English each reviewed line had, so `fix --since` won't put a fix over a line edited after the review
+    shown = {k: new.get(k, entries_by_key.get(k, "")) for k in want}
+    (out.parent / f"{out.name}.hashes").write_text("".join(f"{k}\t{digest(v)}\n" for k, v in sorted(shown.items())),
+                                                   encoding="utf-8", newline="\n")
     print(f"{len(want)} entries to {out}")
     return 0
 
@@ -537,11 +569,16 @@ def main(argv):
             sys.exit(__doc__)
         return pairs(args, ROOT / out, lang2)
     if cmd == "fix":  # a reviewer's corrections across batches: merge takes only whole batches
-        dry = "--dry" in args
+        dry, since = "--dry" in args, opt(args, "--since")
         names = [a for a in args if a != "--dry"]
         if len(names) != 1:
             sys.exit(__doc__)
         rows = [(r[0], "\t".join(r[1:])) for r in read_tsv(ROOT / names[0])]
+        if since:
+            old, rows = stale(rows, since)
+            if old:
+                print(f"{len(old)} rows skipped, English changed since {since} was reviewed (review them again):")
+                print("\n".join(f"  {i}" for i, _ in old))
         entries, terms_ = index(), glossary()
         bad = [f"{i}: {p}: {en!r}" for i, en in rows
                for p in (problems(entries[i], en, terms_) if i in entries else ["unknown id"])]
@@ -552,8 +589,12 @@ def main(argv):
             merge(dict(rows), True)
         return 1 if bad else 0
     overwrite = "--overwrite" in args
+    over = opt(args, "--overflow-out")
     names = [a for a in args if a != "--overwrite"]
     entries, terms_ = index(), glossary()
+    if over:
+        overflow(ROOT / over, [r for b in names for r in read_out(b)] if names else
+                 [(i, e.get("en", "")) for i, e in entries.items()], entries)
     if cmd == "lint" or cmd == "check" and not names:
         return check_all(entries, terms_, cmd == "lint")
     if cmd not in ("check", "merge") or not names:
@@ -597,6 +638,11 @@ def _selftest():
         out.write_text("a\tMin came\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         assert main(["merge", "b001"]) == 0 and index()["b"]["en"] == "The timing" and "status" not in index()["b"]
         assert main(["check"]) == 0
+        assert main(["check", "--overflow-out", "work/over.tsv"]) == 0 and not (ROOT / "work/over.tsv").read_text()
+        out.write_text("a\tMin came\nb\tThe timing\nd\tNumber [var] of many\n", encoding="utf-8")
+        assert main(["check", "b001", "--overflow-out", "work/over.tsv"]) == 1
+        assert (ROOT / "work/over.tsv").read_text(encoding="utf-8").startswith("d\t8\tover the 8 limit\t")
+        out.write_text("a\tMin came\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         out.write_text("a\tMin arrived\nb\tThe timing\nd\tNo. [var]\n", encoding="utf-8")
         try:
             main(["merge", "b001"])
@@ -604,6 +650,12 @@ def _selftest():
         except SystemExit:
             pass
         assert main(["merge", "b001", "--overwrite"]) == 0 and index()["a"]["en"] == "Min arrived"
+        assert main(["pairs", "b001", "--out", "work/review/b001.txt"]) == 0
+        (ROOT / "edit.tsv").write_text("b\tThe right timing\n", encoding="utf-8")
+        assert main(["fix", "edit.tsv"]) == 0  # someone edits b after the review
+        (ROOT / "review.tsv").write_text("a\tMin came back\nb\tTiming!\n", encoding="utf-8")
+        assert main(["fix", "review.tsv", "--since", "work/review/b001.txt"]) == 0
+        assert index()["a"]["en"] == "Min came back" and index()["b"]["en"] == "The right timing"  # b skipped
         # a phrasing ruling from play (humanqa.py rule): any line, any case, never read as a name row
         GLOSSARY.write_text(GLOSSARY.read_text(encoding="utf-8") + "\n## Phrasing (from play)\n\n"
                             "| Avoid | Prefer | why | from |\n|---|---|---|---|\n"

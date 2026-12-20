@@ -3,8 +3,8 @@
     python fetch_emu.py mesen|desmume|pcsx|ppsspp|ppsspp-headless|gba-bios|psx-bios [--dest tools] [--force] [--dry-run] [--os windows|linux|macos] [--arch x64|arm64] [--version V]
     python fetch_emu.py asar|armips|flips|xdelta3|mkpsxiso [...]
 
---version pins a build: a GitHub release tag (v0.11.0), or for pcsx the nightly number (32338) that SOURCE.txt and the
-instructions file record; distrib.app keeps about the last 100 nightlies. Without it, the newest build.
+--version pins a build: a GitHub release tag (v0.11.0), or for pcsx on Linux the nightly number (32338) that SOURCE.txt
+and the instructions file record; distrib.app keeps about the last 100 nightlies. Without it, the newest build.
 After unpacking it writes tools/<name>/SOURCE.txt (name, release version, download URL) for the instructions file.
 asar, armips and xdelta3 publish Windows builds only; flips and mkpsxiso also Linux x64.
 
@@ -18,7 +18,7 @@ import argparse, hashlib, json, os, platform, re, shutil, ssl, subprocess, sys, 
 
 GH = "https://api.github.com/repos/%s/releases/latest"
 DISTRIB = "https://distrib.app"
-# name -> (github repo | None, {(os, arch): asset regex | (other repo, asset regex)}, manual page)
+# name -> (github repo, {(os, arch): asset regex | (other repo | None, asset regex | distrib.app channel)}, manual page)
 TARGETS = {
     # QA fork: debugger RAM follows what the game touches, not ROM size (upstream: ~52 B per ROM byte under Lua).
     # It ships no macOS build (CI signing needs upstream's secrets): macOS takes upstream's.
@@ -30,8 +30,11 @@ TARGETS = {
      "github.com/mtlgames/MesenCE/releases (QA fork, `agent-qa`, QA-FORK.md; upstream github.com/nesdev-org/MesenCE)"),
     "desmume": ("mtlgames/desmume", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$"},
                 "github.com/mtlgames/desmume/releases (the QA fork is Windows x64 only; elsewhere build `agent-qa`, see QA-FORK.md)"),
-    "pcsx": (None, {("windows", "x64"): "dev-win-x64", ("windows", "arm64"): "dev-win-x64", ("linux", "x64"): "dev-linux-x64"},
-             "github.com/grumpycoders/pcsx-redux (no macOS or ARM build is published)"),
+    # QA fork on Windows (-headless, PNG shots, hooks under the dynarec); Linux takes upstream's nightly
+    "pcsx": ("mtlgames/pcsx-redux", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$",
+                                     ("linux", "x64"): (None, "dev-linux-x64")},
+             "github.com/mtlgames/pcsx-redux/releases (QA fork, `agent-qa`, QA-FORK.md; upstream "
+             "github.com/grumpycoders/pcsx-redux, no macOS or ARM build)"),
     "ppsspp": ("hrydgard/ppsspp", {
         ("windows", "x64"): r"-Windows-x64\.zip$", ("windows", "arm64"): r"-Windows-ARM64\.zip$",
         ("linux", "x64"): r"-anylinux-x86_64\.AppImage$", ("linux", "arm64"): r"-anylinux-aarch64\.AppImage$",
@@ -122,14 +125,14 @@ def pick(name, os_, arch, version=None):
     key = (os_, arch)
     if key not in table:
         sys.exit(f"no {name} build for {os_}/{arch}: download by hand from {page}")
-    if repo is None:  # PCSX-Redux: distrib.app channel -> newest build's zip
-        base = f"{DISTRIB}/storage/manifests/pcsx-redux/{table[key]}"
-        bid = pcsx_build(base, version) if version else get(base + "/manifest.json", True)["builds"][0]["id"]
-        path = get(f"{base}/manifest-{bid}.json", True)["path"]
-        return os.path.basename(path), DISTRIB + path, f"build {bid}"
     pattern = table[key]
     if isinstance(pattern, tuple):  # (other repo, regex): this OS/CPU comes from elsewhere
         repo, pattern = pattern
+    if repo is None:  # upstream PCSX-Redux: distrib.app channel -> newest build's zip
+        base = f"{DISTRIB}/storage/manifests/pcsx-redux/{pattern}"
+        bid = pcsx_build(base, version) if version else get(base + "/manifest.json", True)["builds"][0]["id"]
+        path = get(f"{base}/manifest-{bid}.json", True)["path"]
+        return os.path.basename(path), DISTRIB + path, f"build {bid}"
     rel = get(GH.replace("latest", "tags/" + version) % repo if version else GH % repo, True)
     hits = [a for a in rel["assets"] if re.search(pattern, a["name"])]
     if not hits:
@@ -167,7 +170,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print the chosen asset and stop")
     ap.add_argument("--os", dest="os_", choices=["windows", "linux", "macos"])
     ap.add_argument("--arch", choices=["x64", "arm64"])
-    ap.add_argument("--version", help="pin a build: release tag, or pcsx nightly number (default: newest)")
+    ap.add_argument("--version", help="pin a build: release tag, or pcsx nightly number on Linux (default: newest)")
     a = ap.parse_args()
     if a.emulator in BIOS:
         return fetch_bios(a.emulator, a.dest, a.force)

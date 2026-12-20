@@ -6,9 +6,12 @@
                   [--emu EXE] [--bios BIN] [--debugger] [--timeout SEC] [--stall SEC] [--sheet] [--smoke]
 
 System from the ROM extension:
-  .sfc/.smc          -> Mesen (MesenCE or Mesen2; --testRunner, no window)
+  .sfc/.smc          -> Mesen: mesen-headless beside Mesen.exe when there (QA fork; no .NET, no threads, no debugger
+                        unless --script/--var; ~40% less CPU, 11 MB vs ~85 MB), else Mesen.exe --testRunner
   .gba               -> Mesen (needs <Mesen dir>/Firmware/gba_bios.bin: fetch_emu.py gba-bios)
-  .nds               -> DeSmuME. QA fork (has --headless): no window, own ini per run, PNG shots, path states,
+  .nds               -> DeSmuME: desmume-headless beside DeSmuME.exe when there (QA fork; no window, display or
+                        sound, draws only shot/saved frames unless --script/--var; 3-6x faster, ~150 MB vs ~275 MB).
+                        QA fork DeSmuME.exe (has --headless): no window, own ini per run, PNG shots, path states,
                         exec hooks under JIT. Stock: window opens, Lua via lua51.dll beside the exe, shared
                         desmume.ini edited then restored, slot states, --debugger needed for exec hooks
   .iso/.cso with /PSP_GAME -> PPSSPPHeadless via psp.py (no window, WebSocket debugger; --state-in/--state-out are
@@ -137,13 +140,14 @@ def mesen_state(exe, state, out):
     return fixed
 
 
-def mesen_cleanup(exe, sav, out):
+def mesen_cleanup(exe, sav, out, runtime=True):
     """After a Mesen run: keep the battery save as DIR/<rom>.srm, delete the run's saves-* folder (one was left per
     run, and play.py steps all run in one DIR) and its private Mesen (nothing reads it after the run)."""
     if os.path.exists(sav):
         shutil.copy(sav, os.path.join(out, os.path.basename(sav)))
     shutil.rmtree(os.path.dirname(sav), ignore_errors=True)
-    remove_runtime(os.path.dirname(exe))
+    if runtime:
+        remove_runtime(os.path.dirname(exe))
 
 
 def remove_runtime(runtime):
@@ -273,6 +277,10 @@ def kill_with_us(pid):
         k.CloseHandle(h)
 
 
+HEADLESS = "mesen-headless" + (".exe" if os.name == "nt" else "")
+PCSX_QA = b"agent-qa: no audio device"  # -headless help text: only the QA fork of PCSX-Redux has it
+DS_HEADLESS = "desmume-headless.exe"  # QA fork of DeSmuME (Windows)
+
 # Windows: emulators run uncapped, so at normal priority parallel runs starved the desktop (slow typing)
 LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
@@ -328,6 +336,9 @@ def wait(p, timeout, out, stall=None):
                 raise
 
 
+_LUT15 = []  # PS1 15-bit pixel -> RGB bytes, built on first use
+
+
 def to_png(path):
     """DeSmuME .gd (big-endian header, ARGB), Mesen .mraw (<w, h, ARGB uint32 LE) and the PCSX driver's .psx
     (w, h, bpp + 15/24-bit pixels) -> .png."""
@@ -353,11 +364,13 @@ def to_png(path):
             w, h, rows = 1, 1, [b"\0\0\0"]
         elif bpp:
             rows = [px[y * w * 3:(y + 1) * w * 3] for y in range(h)]
-        else:
-            lut = [bytes(((v & 31) * 255 // 31, (v >> 5 & 31) * 255 // 31, (v >> 10 & 31) * 255 // 31))
-                   for v in range(32768)]
-            vals = struct.unpack(f"<{w * h}H", px[:w * h * 2])
-            rows = [b"".join(lut[v & 0x7FFF] for v in vals[y * w:(y + 1) * w]) for y in range(h)]
+        else:  # 15-bit: one pass through a 64K table (bit 15, the mask bit, maps like 0); 3x faster per shot
+            if not _LUT15:
+                _LUT15.extend(bytes(((v & 31) * 255 // 31, (v >> 5 & 31) * 255 // 31, (v >> 10 & 31) * 255 // 31))
+                              for v in range(65536))
+            # shortcut: cast("H") reads host byte order, fine on x86/ARM; byte-swap first on a big-endian host
+            flat = b"".join(map(_LUT15.__getitem__, memoryview(px[:w * h * 2]).cast("H")))
+            rows = [flat[y * w * 3:(y + 1) * w * 3] for y in range(h)]
     sheetmod.write_png(os.path.splitext(path)[0] + ".png", w, h, rows)
     os.remove(path)
 
@@ -418,16 +431,21 @@ def run(a):
         sys.exit("give --route, --route-str or --frames")
     # absolute: DeSmuME and PCSX-Redux start in their own folder, where a relative --emu no longer resolves
     exe = os.path.abspath(a.emu) if a.emu else find_emu(system)
+    mesen = os.path.basename(exe).lower().startswith("mesen")
+    side = HEADLESS if mesen else DS_HEADLESS if system == "nds" else None
+    if side and not a.emu and os.path.isfile(os.path.join(os.path.dirname(exe), side)):
+        exe = os.path.join(os.path.dirname(exe), side)
+    headless = os.path.basename(exe).lower() in (HEADLESS, DS_HEADLESS)
+    native = headless and not (a.script or a.var)  # --script/--var run the Lua driver library instead
     tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
-    if system == "nds" and os.path.normcase(os.path.realpath(exe)).startswith(tmp):
+    if system == "nds" and not headless and os.path.normcase(os.path.realpath(exe)).startswith(tmp):
         sys.exit(f"{exe}: DeSmuME under the system temp dir switches to a per-user settings path and crashes at "
                  "start; keep the game repo (or --emu) outside it")
-    mesen = os.path.basename(exe).lower().startswith("mesen")
     if mesen and system == "gba" and not os.path.exists(os.path.join(os.path.dirname(exe), "Firmware", "gba_bios.bin")):
         sys.exit("Mesen has no built-in GBA BIOS (games boot black): run scripts/fetch_emu.py gba-bios "
                  f"(or put a dump at {os.path.join(os.path.dirname(exe), 'Firmware', 'gba_bios.bin')})")
     # the QA fork of DeSmuME (references/setup.md) adds --headless/--ini/--lua, path savestates, PNG shots, JIT exec hooks
-    dsfork = system == "nds" and b"--headless" in open(exe, "rb").read()
+    dsfork = system == "nds" and (headless or b"--headless" in open(exe, "rb").read())
     if a.state_every and system == "nds" and not dsfork:
         sys.exit("--state-every: stock DeSmuME saves numbered slots only; use the QA fork or --state-out per route")
     out = os.path.abspath(a.out)
@@ -458,7 +476,7 @@ def run(a):
         g["ROUTE_STEPS"] = route and read_route(route)
     else:
         g["ROUTE"] = route
-    if mesen and a.state_in:
+    if mesen and a.state_in and not headless:  # mesen-headless loads it itself, between frames (--state-in)
         g["STATE_IN"] = mesen_state(exe, os.path.abspath(a.state_in), out)
     if system == "psx" or dsfork:
         g["STATE_IN"] = a.state_in and os.path.abspath(a.state_in)
@@ -500,13 +518,13 @@ def run(a):
     restore = []  # (path, old bytes or None): files outside --out that this run changes
     cwd = None
     sav = None
-    if mesen:
-        exe, saves = mesen_run(exe, out)
-        sav = os.path.join(saves, stem + (".sav" if system == "gba" else ".srm"))
+    if mesen or headless:  # a fresh battery folder per run: a save left by an earlier run changed the game's boot
+        exe, saves = (exe, tempfile.mkdtemp(prefix="saves-", dir=out)) if headless else mesen_run(exe, out)
+        sav = os.path.join(saves, stem + {"gba": ".sav", "nds": ".dsv"}.get(system, ".srm"))
     if a.sav:  # fresh copy per run: the game writes to the copy, never to the user's file
         dest = {"gba": os.path.join(out, stem + ".sav"), "nds": os.path.join(out, stem + ".dsv"),
                 "psx": os.path.join(out, "memcard1.mcd")}.get(system)
-        if mesen:
+        if mesen or headless:
             dest = sav
         shutil.copy(a.sav, dest)
         sav = dest
@@ -514,7 +532,17 @@ def run(a):
     if system == "psx" and not sav and os.path.isfile(portable):  # guardian: parallel runs raced on the shared card
         sav = os.path.join(out, "memcard1.mcd")
         shutil.copy(portable, sav)
-    if mesen:
+    if headless:  # native: the same run as the Lua driver library's, in the host
+        opts = {"route": route, "frames": a.frames, "shot-every": a.shot_every, "shots": a.shots,
+                "state-out": g.get("STATE_OUT"), "state-every": a.state_every, "mash": a.mash, "mash-hold": g["MASH_HOLD"],
+                "mash-key": g["MASH_KEY"]} if native else {"lua": lua}
+        if mesen or native:  # desmume_lib.lua loads STATE_IN itself
+            opts["state-in"] = a.state_in and os.path.abspath(a.state_in)
+        cmd = [exe, rom, "--out", out, "--saves", saves, "--timeout", str(a.timeout)]
+        cmd += [x for k, v in opts.items() if v for x in (f"--{k}", str(v))]
+        cmd += ["--interp"] if system == "nds" and a.debugger else []  # DeSmuME exec hooks miss calls under the JIT
+        cwd = os.path.dirname(exe)
+    elif mesen:
         cmd = [exe, "--testRunner", f"--timeout={a.timeout}", rom, lua]
     elif dsfork:  # own ini per run: nothing shared to restore, parallel runs are fine
         ini = os.path.join(out, "desmume.ini")
@@ -533,8 +561,12 @@ def run(a):
         # the real binary beside it inherits them and runs with no window at all
         main = os.path.splitext(exe)[0] + ".main"
         run = main if os.name == "nt" and os.path.isfile(main) else exe
-        cmd = [run, "-portable", "-noupdate", "-no-ui", "-run", "-fastboot", "-loadiso", rom, "-dofile", lua]
-        cmd += ["-debugger", "-interpreter"] if a.debugger else ["-no-debugger", "-dynarec"]
+        # the QA fork (references/setup.md): -headless (no audio device or speed limit, ~2x faster, a third of the
+        # RAM) and breakpoints under the dynarec; stock hooks need the interpreter (~5-8x slower)
+        qa = os.path.isfile(run) and PCSX_QA in open(run, "rb").read()
+        cmd = [run, "-portable", "-noupdate", "-no-ui", *(["-headless"] if qa else []), "-run", "-fastboot", "-loadiso",
+               rom, "-dofile", lua]
+        cmd += ["-debugger" if a.debugger else "-no-debugger", "-interpreter" if a.debugger and not qa else "-dynarec"]
         if bios:
             cmd += ["-bios", os.path.abspath(bios)]
         if sav:
@@ -568,8 +600,8 @@ def run(a):
             time.sleep(10)
     finally:
         slot.close()
-        if mesen:
-            mesen_cleanup(exe, sav, out)
+        if mesen or headless:
+            mesen_cleanup(exe, sav, out, runtime=not headless)
         if restore:
             time.sleep(0.5)
         for path, old in restore:

@@ -47,7 +47,7 @@ How to turn extracted Japanese into reviewed English with parallel agents (subag
 - **Reviewer agent** (template: `assets/reviewer-brief.md`), read-only, one pairs file per dispatch: `python -X utf8 tools/batches.py pairs b017 b018 --out work/review/b017.txt`.
 - A subagent can't write files: it returns its report as its final message. Dispatch only models the harness offers, and say which model ran.
 - **No subagents** (e.g. an Orca worker): run the review agent named in `docs/decisions.md` with `$SKILL/scripts/review_agent.py` (see `--help`) for reviewer, story or visual-QA runs. It can't start processes or write files, so put the brief, batch and terms in the prompt and write verdict files yourself from its output.
-- Fix Critical and Important per batch, as a separate step from the read-only review (no Minor cap: a reviewer that also writes its fixes files findings as Minor). Fixes across batches go in one `id<TAB>English` file: `batches.py fix FILE --dry` checks it, `fix FILE` writes it.
+- Fix Critical and Important per batch, as a separate step from the read-only review (no Minor cap: a reviewer that also writes its fixes files findings as Minor). Fixes across batches go in one `id<TAB>English` file: `batches.py fix FILE --dry` checks it (add `--since work/review/bNNN.txt`, the pairs file reviewed, so a fix never lands on a line edited after the review: those rows are skipped and listed for re-review), `fix FILE` writes it.
 - **Defer Minors to one polish pass:** collect them in `docs/polish.md` as `- [ ] id - note`; the pass ticks each `[x]` (fixed or `waived: reason`). Polish fixes go through `batches.py fix` too, each row started from the translator's output form: stored text holds the fitter's line and page breaks, which a fix would turn into hard ones. `qa_gate.py check ... --polish docs/polish.md` and the release script fail while any line is unticked.
 - **Story pass, every chapter, at the end of phase 6** (template: `assets/story-reviewer-brief.md`). Run each chapter as soon as its batches pass, before insert and emulator QA: its fixes are retranslations, and after phase 8 each re-opens width, screen-tour and graphics checks. One read-only reviewer reads a whole chapter in story order and judges what per-batch review can't see: continuity, setups and callbacks, voice drift, emotional beats.
   1. `python -X utf8 tools/batches.py chapters` (from the synopsis; exits 1 if a JP entry is in no chapter), then `qa_gate.py init work/qa/story/manifest.tsv work/qa/story/chapters --glob "*.txt"`. Regenerate after every script edit. For branching stories, label alternative lines so reviewers don't read them as one sequence.
@@ -77,6 +77,7 @@ Cloning English into another language (Vietnamese on top of English, same engine
 - Leave the edge pixel free: a 216 px box with auto-wrap needed a 208 px limit.
 - If a full box waits for a key press before it scrolls, the line count is a hard limit wherever text plays without input (attract demos, auto-advancing scenes).
 - Translators get a **soft** target (~85–95 chars per box) and a dry run, `python -X utf8 tools/batches.py fit "text\nmore" --box GROUP`; `check` is the hard gate.
+- **Overflow-only fit loop.** When `check` fails only on width, don't re-run the batch: `batches.py check bNNN --overflow-out work/tl/over.tsv` writes just the lines over their box (id, limit, problem, JP, English). A fit agent shortens those, keeping meaning and codes, using `fit --id`, and returns id<TAB>English; `batches.py fix FILE` applies it. Repeat until the file is empty.
 - Placeholders (`@I`, `@E`, `[name]`): no suffixes glued on, singular-safe pronouns, no a/an right before them.
 
 ## Voiced FMV
@@ -96,4 +97,4 @@ Merge `NEW TERM` reports between waves and put every term in a table row, so `ch
 ## Models
 
 - Avoid the smallest models for anything that writes escapes; they mangled them.
-- With many batches, pilot a cheaper model on 3 batches and review them before committing the rest to it.
+- With many batches, pilot a cheaper model on 3 batches and review them before committing the rest to it. Judge the pilot blinded: `$SKILL/scripts/ab.py ballot` the same batches from both arms (cheap vs current, or prompt change vs not), give `ballot.md` to a judge (subagent or `review_agent.py`), `ab.py score` it. Arms that tie on most scenes: take the cheaper one. ~7k input tokens per judge for 10 scenes of 12 lines.
