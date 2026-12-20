@@ -32,8 +32,8 @@ Each report lands in INBOX/NNN/:
   text.txt      text addresses the game read in the last minute, newest first (raw)
   report.json   note, build sha1, status, and "text": the strings.tsv ids read last, newest first, with their
                 script rows (any script/*.tsv|csv row whose id column matches)
-Text ids need strings.tsv (id<TAB>hex address, textcover.py's format): on SNES --ranges defaults to the address
-clusters it lists; elsewhere pass --ranges or --hook. Compressed or RAM-buffered text, or keys that aren't CPU
+Text ids need strings.tsv (id<TAB>hex address, textcover.py's format): on SNES, and on GBA when its keys are ROM
+addresses, --ranges defaults to the address clusters it lists; elsewhere pass --ranges or --hook. Compressed or RAM-buffered text, or keys that aren't CPU
 addresses: pass the project's text hook with --hook (its globals with --var; no ranges are derived then); any
 "TEXT <hex>" it logs (or L.text(id) it calls) counts. The session keeps the user's key mappings and pauses while
 the emulator is in the background (the note window has focus). Keep the Lua script window open: closing it stops
@@ -617,10 +617,13 @@ def cmd_play(a):
     if a.strings and not table:
         print(f"warning: no addresses in {a.strings}: reports will carry no string ids", file=sys.stderr)
     # with a project hook, strings.tsv keys need not be CPU addresses (block keys, ids): the hook owns detection
-    ranges = a.ranges or (None if a.hook else ranges_for(table) if system == "snes" else None)
-    if a.strings and not a.ranges and not a.hook and system != "snes":
-        print("note: --strings gives ids but no read ranges off SNES: pass --ranges (text addresses in RAM/ROM as "
-              "the CPU reads them) or the project's --hook", file=sys.stderr)
+    # SNES: CPU addresses; GBA: when every key is a cartridge ROM address (0x08000000-0x09FFFFFF), as textcover
+    # lists them. NDS/PS1 text sits in RAM at load-dependent places (keys are block ids): the project's hook.
+    derive = system == "snes" or (system == "gba" and table and all(0x08000000 <= k < 0x0A000000 for k in table))
+    ranges = a.ranges or (None if a.hook or not derive else ranges_for(table))
+    if a.strings and not ranges and not a.hook:
+        print(f"note: --strings gives ids but no read ranges on {system}: pass --ranges (text addresses as the CPU "
+              "reads them) or the project's --hook", file=sys.stderr)
     if not ranges and not a.hook:
         print("warning: no --ranges/--hook: reports carry screenshot, states and route, no string ids",
               file=sys.stderr)

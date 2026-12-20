@@ -51,8 +51,9 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
 
 - `--strings`: `id<TAB>hex address` per string, the file `textcover.py` reads (`emulator-qa.md` §Text coverage). On SNES,
   with CPU addresses in it, the text ROM ranges are hooked from its address clusters and every report names the strings
-  the game read last. Override with `--ranges 'C3AA38-C3BE32 ...'`. Other systems derive no ranges (text is mostly
-  loaded or decompressed into RAM): pass `--ranges` with the addresses the CPU reads text from, or the project's hook.
+  the game read last. Override with `--ranges 'C3AA38-C3BE32 ...'`. GBA does the same when every key is a cartridge
+  ROM address (`08xxxxxx`, textcover's format there). NDS and PS1 derive no ranges (text is loaded or decompressed
+  into RAM, keys are block ids): pass `--ranges` with the addresses the CPU reads text from, or the project's hook.
   On PS1 any range or hook starts PCSX-Redux with its debugger (read hooks are breakpoints): slower, still playable.
 - Compressed or RAM-buffered text, or keys that aren't addresses: pass the project's text hook with `--hook` and its
   globals with `--var` (`--var "RANGES='...'"`). Any `TEXT <hex>` line it logs counts, or it can call `L.text(key)`.
