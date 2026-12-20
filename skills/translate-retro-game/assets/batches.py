@@ -198,12 +198,22 @@ def has_term(jp, term):
 
 
 def glossary():
-    """[(JP forms, EN forms, avoid forms)] from glossary.md's | JP | EN | max | notes | Avoid | tables."""
+    """[(JP forms, EN forms, avoid forms)] from glossary.md's | JP | EN | max | notes | Avoid | tables. The
+    "## Phrasing (from play)" table (| Avoid | Prefer | why | from |, humanqa.py rule) gives ([], [prefer], avoid):
+    no JP form, so its Avoid applies to every line."""
     rows = []
     if not GLOSSARY.exists():
         return rows
+    phrasing = False
     for line in GLOSSARY.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            phrasing = line.strip() == "## Phrasing (from play)"
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if phrasing:
+            if line.startswith("|") and cells[0] not in ("Avoid", "") and not set(cells[0]) <= set("-: "):
+                rows.append(([], [cells[1]] if len(cells) > 1 and cells[1] else [],
+                             [x.strip() for x in cells[0].split("/") if x.strip()]))
+            continue
         if line.startswith("|") and len(cells) >= 2 and cells[0] not in ("JP", "") and not set(cells[0]) <= set("-: "):
             # commas too: "Bran, Plann" read as one form never matched, so the Avoid check passed silently
             avoid = [x.strip() for x in re.split(r"[/,]", cells[4]) if x.strip()] if len(cells) > 4 else []
@@ -248,6 +258,10 @@ def problems(entry, en, terms):
         if hit and not any(" ".join(e.split()).lower() in en_terms for e in ens):
             out.append(f"glossary: {jps[0]} -> {ens[0]}")
         # only where the JP names the term: "Gang" the English word is no misspelt Gangr (gloria-union-en)
+        if not jps:  # a Phrasing rule from play: any case, phrases that start or end in punctuation too
+            out += [f"phrasing Avoid: {a}" + (f" (prefer {ens[0]})" if ens else "") for a in avoid
+                    if re.search(rf"(?<!\w){re.escape(a)}(?!\w)", en, re.I)]
+            continue
         out += [f"glossary Avoid: {a}" for a in avoid if (hit or not any(jps)) and re.search(rf"\b{re.escape(a)}\b", en)]
     # only right after a glossary name: お疲れさん, みなさん, 許さん are no honorifics (52 false hits on guardian);
     # a glossary row for name + honorific (a title: 海賊王様 | Pirate King) rules that pair itself
@@ -333,7 +347,11 @@ def split(size):
         path.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
         jps = " ".join(TOKEN.sub("", e["jp"]) for e in batch)
         used = [(j, ens[0]) for jpl, ens, _ in terms for j in jpl if has_term(jps, j)]
+        # the user's phrasing rulings (glossary Phrasing table): every batch, checked by check
+        never = [f"never write\t{a}" + (f"  (write: {ens[0]})" if ens else "") for jpl, ens, av in terms if not jpl
+                 for a in av]
         (ROOT / f"build/terms_{name}.txt").write_text("".join(f"{j}\t{e}\n" for j, e in used)
+                                                      + "".join(f"{x}\n" for x in never)
                                                       or "(no glossary terms in this batch)\n", encoding="utf-8", newline="\n")
     print(f"{len(batches)} new batches in {TL}, {len(taken)} ids already batched")
 
@@ -638,6 +656,14 @@ def _selftest():
         (ROOT / "review.tsv").write_text("a\tMin came back\nb\tTiming!\n", encoding="utf-8")
         assert main(["fix", "review.tsv", "--since", "work/review/b001.txt"]) == 0
         assert index()["a"]["en"] == "Min came back" and index()["b"]["en"] == "The right timing"  # b skipped
+        # a phrasing ruling from play (humanqa.py rule): any line, any case, never read as a name row
+        GLOSSARY.write_text(GLOSSARY.read_text(encoding="utf-8") + "\n## Phrasing (from play)\n\n"
+                            "| Avoid | Prefer | why | from |\n|---|---|---|---|\n"
+                            "| thou art / ye | you are | plain modern speech | human QA 003 |\n", encoding="utf-8")
+        t = glossary()
+        assert ([], ["you are"], ["thou art", "ye"]) in t and not any("Avoid" in j for j, _, _ in t)
+        assert problems({"jp": "タイミング"}, "Thou art late", t) == ["phrasing Avoid: thou art (prefer you are)"]
+        assert problems({"jp": "タイミング"}, "Yes, you are late", t) == []  # 'ye' only as a word
     print("selftest ok")
 
 

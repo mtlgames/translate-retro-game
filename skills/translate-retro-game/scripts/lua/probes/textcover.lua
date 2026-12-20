@@ -3,7 +3,10 @@
 -- SNES reads through any bank mirror ($83, $03) are logged at the address inside the range given.
 local seen = {}
 local function hook(addr)
-  if seen[addr] then return end
+  if seen[addr] then
+    if L.text then L.text(addr) end  -- humanqa: name it on every read, log it once
+    return
+  end
   seen[addr] = true
   L.log(string.format("TEXT %X f%d", addr, L.frame))
 end

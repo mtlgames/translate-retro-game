@@ -29,5 +29,11 @@ Tables below are enforced by `tools/batches.py check`. Separate alternate forms 
 | JP | EN | max | notes | Avoid |
 |---|---|---|---|---|
 
+## Phrasing (from play)
+Enforced on every English line by `tools/batches.py check` (Avoid column) and `humanqa.py rulings --check`. Separate alternate forms with `/`.
+
+| Avoid | Prefer | why | from |
+|---|---|---|---|
+
 ## Decisions from earlier batches
 - <batch> <JP> -> <EN> (reason)
