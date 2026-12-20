@@ -12,6 +12,11 @@ local logf = Support.File.open(OUT .. "log.txt", "TRUNCATE")
 local quitting = false
 function L.log(s) if not quitting then logf:write(tostring(s) .. "\n") end end  -- hooks can fire after quit
 function L.shot(name)
+  -- the QA fork writes the PNG itself (same pixels as emu.py's .psx conversion, a fraction of the CPU)
+  if PCSX.GPU.writeScreenShotPNG then
+    if not PCSX.GPU.writeScreenShotPNG(OUT .. name) then error("can't write " .. OUT .. name, 0) end
+    return
+  end
   local s = PCSX.GPU.takeScreenShot()
   local f = Support.File.open(OUT .. (name:gsub("%.png$", ".psx")), "TRUNCATE")
   f:write(string.char(s.width % 256, math.floor(s.width / 256), s.height % 256, math.floor(s.height / 256),

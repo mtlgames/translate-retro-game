@@ -177,7 +177,7 @@ A playtester finds what routes don't: a choice whose answer doesn't fit, a menu 
 - Without Lua: a `.dsm` movie (`--play-movie`); every frame line needs the mic field `|0|RLDUTSBAYXWEG xxx yyy t 000|` or parsing drifts.
 
 **PCSX-Redux (PS1):**
-- emu.py runs `pcsx-redux.main` with the SPU muted and no speed limit (6,000 frames ~11 s stock, ~6 s on the QA fork's `-headless`, `setup.md`) and kills the process tree on timeout.
+- emu.py runs `pcsx-redux.main` with the SPU muted and no speed limit (6,000 frames ~11 s stock, ~4.5 s on the QA fork's `-headless`, `setup.md`) and kills the process tree on timeout.
 - OpenBIOS is fine for a smoke test; use the real BIOS (`fetch_emu.py psx-bios`, SCPH-5500 for Japanese games) when checking a scene.
 - Shot size follows the game mode (320×240, 640×480); display off = 0×0, stored as one black pixel. `sheet.py` handles mixed sizes.
 - States are ~21 MB. **Take them on a quiet screen** (title, field, menu): a state taken during boot or an FMV hung on black after the next input. In one game every `--state-in` run froze (exit 124) at its first CD read after the load: drive QA from cold-boot warps there.
