@@ -277,6 +277,7 @@ def kill_with_us(pid):
 
 # Windows: emulators run uncapped, so at normal priority parallel runs starved the desktop (slow typing)
 HEADLESS = "mesen-headless" + (".exe" if os.name == "nt" else "")
+PCSX_QA = b"agent-qa: no audio device"  # -headless help text: only the QA fork of PCSX-Redux has it
 
 
 LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -333,6 +334,9 @@ def wait(p, timeout, out, stall=None):
                 raise
 
 
+_LUT15 = []  # PS1 15-bit pixel -> RGB bytes, built on first use
+
+
 def to_png(path):
     """DeSmuME .gd (big-endian header, ARGB), Mesen .mraw (<w, h, ARGB uint32 LE) and the PCSX driver's .psx
     (w, h, bpp + 15/24-bit pixels) -> .png."""
@@ -358,11 +362,13 @@ def to_png(path):
             w, h, rows = 1, 1, [b"\0\0\0"]
         elif bpp:
             rows = [px[y * w * 3:(y + 1) * w * 3] for y in range(h)]
-        else:
-            lut = [bytes(((v & 31) * 255 // 31, (v >> 5 & 31) * 255 // 31, (v >> 10 & 31) * 255 // 31))
-                   for v in range(32768)]
-            vals = struct.unpack(f"<{w * h}H", px[:w * h * 2])
-            rows = [b"".join(lut[v & 0x7FFF] for v in vals[y * w:(y + 1) * w]) for y in range(h)]
+        else:  # 15-bit: one pass through a 64K table (bit 15, the mask bit, maps like 0); 3x faster per shot
+            if not _LUT15:
+                _LUT15.extend(bytes(((v & 31) * 255 // 31, (v >> 5 & 31) * 255 // 31, (v >> 10 & 31) * 255 // 31))
+                              for v in range(65536))
+            # shortcut: cast("H") reads host byte order, fine on x86/ARM; byte-swap first on a big-endian host
+            flat = b"".join(map(_LUT15.__getitem__, memoryview(px[:w * h * 2]).cast("H")))
+            rows = [flat[y * w * 3:(y + 1) * w * 3] for y in range(h)]
     sheetmod.write_png(os.path.splitext(path)[0] + ".png", w, h, rows)
     os.remove(path)
 
@@ -550,8 +556,12 @@ def run(a):
         # the real binary beside it inherits them and runs with no window at all
         main = os.path.splitext(exe)[0] + ".main"
         run = main if os.name == "nt" and os.path.isfile(main) else exe
-        cmd = [run, "-portable", "-noupdate", "-no-ui", "-run", "-fastboot", "-loadiso", rom, "-dofile", lua]
-        cmd += ["-debugger", "-interpreter"] if a.debugger else ["-no-debugger", "-dynarec"]
+        # the QA fork (references/setup.md): -headless (no audio device or speed limit, ~2x faster, a third of the
+        # RAM) and breakpoints under the dynarec; stock hooks need the interpreter (~5-8x slower)
+        qa = os.path.isfile(run) and PCSX_QA in open(run, "rb").read()
+        cmd = [run, "-portable", "-noupdate", "-no-ui", *(["-headless"] if qa else []), "-run", "-fastboot", "-loadiso",
+               rom, "-dofile", lua]
+        cmd += ["-debugger" if a.debugger else "-no-debugger", "-interpreter" if a.debugger and not qa else "-dynarec"]
         if bios:
             cmd += ["-bios", os.path.abspath(bios)]
         if sav:

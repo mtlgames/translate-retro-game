@@ -396,6 +396,43 @@ class Gotchas(unittest.TestCase):
                 emu.run(args)
             self.assertEqual(Path(d, "o/memcard1.mcd").read_bytes()[:2], b"MC")
 
+    def test_pcsx_qa_fork_runs_headless_and_hooks_under_the_dynarec(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            cmds = {}
+            for name, body in (("stock", b"fixture"), ("qa", b"x" + emu.PCSX_QA + b"x")):
+                Path(d, name).mkdir()
+                Path(d, name, "pcsx-redux.exe").write_bytes(b"launcher")
+                Path(d, name, "pcsx-redux.main").write_bytes(body)
+                Path(d, name, "pcsx-redux").write_bytes(body)  # non-Windows: the binary itself
+                exe = os.path.join(d, name, "pcsx-redux.exe" if os.name == "nt" else "pcsx-redux")
+                for dbg in (False, True):
+                    args = SimpleNamespace(state_in=None, rom="game.cue", route=None, route_str=None, frames=1,
+                                           emu=exe, state_every=0, out=os.path.join(d, "o"), state_out=None, shots=None,
+                                           shot_every=0, mash=0, mash_key=None, debugger=dbg, script=None, var=None,
+                                           bios=None, sav=None, show=False)
+                    grab = lambda c, **k: cmds.setdefault((name, dbg), c) and 1 / 0  # noqa: E731,B023
+                    with patch.object(emu.subprocess, "Popen", side_effect=grab), self.assertRaises(ZeroDivisionError):
+                        emu.run(args)
+            self.assertNotIn("-headless", cmds["stock", False])
+            self.assertIn("-interpreter", cmds["stock", True])  # stock breakpoints only fire in the interpreter
+            for dbg in (False, True):
+                self.assertIn("-headless", cmds["qa", dbg])
+                self.assertIn("-dynarec", cmds["qa", dbg])
+            self.assertIn("-debugger", cmds["qa", True])
+
+    def test_psx_15bit_shot_colours(self):
+        with tempfile.TemporaryDirectory() as d:
+            vals = [0, 0x7FFF, 0x8000 | 0x1F, 0x03E0, 0x7C00, 0x1234]
+            p = Path(d, "f000001.psx")
+            p.write_bytes(struct.pack("<HHB", 3, 2, 0) + struct.pack("<6H", *vals))
+            emu.to_png(str(p))
+            w, h, _, rows = emu.sheetmod.read_png(str(Path(d, "f000001.png")))
+            want = [bytes(((v & 31) * 255 // 31, (v >> 5 & 31) * 255 // 31, (v >> 10 & 31) * 255 // 31))
+                    for v in vals]
+            self.assertEqual((w, h), (3, 2))
+            self.assertEqual([bytes(r) for r in rows], [b"".join(want[:3]), b"".join(want[3:])])
+
     def test_bad_var_compiles_and_fails_at_run_time(self):
         # tokyo-majin: --var POKES=0x10=237 (unquoted) in the raw head broke the whole chunk: no ERRFILE, idle to timeout
         from types import SimpleNamespace
