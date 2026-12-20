@@ -4,7 +4,33 @@ SNES on Mesen (MesenCE or Mesen2) for now. `scripts/humanqa.py` (`--help` for ev
 window with `lua/humanqa.lua` running. Each press of **Insert** (Mesen binds every F-key) files a report the user can
 annotate in one line; you pick it up, fix it, and show a before/after without the user replaying anything.
 
-## Start a session (you run this for the user)
+## The Orca tab (start here when the user is in Orca)
+
+```
+python -X utf8 $SKILL/scripts/humanqa.py serve --orca --play-arg=--strings=build/strings.tsv
+```
+
+Run it as a background task from the repo root. It serves `http://127.0.0.1:8765/` (next free port if taken) and
+opens it as an Orca browser tab split to the right (without `--orca`, give the user the URL). In the tab the user:
+
+- starts a play session on any `build/*.sfc` (newest first; `--rom` sets the default) and stops it; the session's
+  output is under Log. `--play-arg` flags go to every session started there (`--hook`, `--var`, `--sav`...).
+- sees reports arrive, filtered by Needs you (`fixed`), Open (`open`, `fixing`), Done, All;
+- per report: the shot (drag to box the problem), the note (editable), the strings read, your newest repro's
+  before/after, the history;
+- on a `fixed` report: **Looks good** (`verified`), **Still wrong** with a reason (back to `open`), or **Play it on
+  the new build** (a session from the report's rewind point on its newest repro build, else the newest build).
+  Mesen is raised over Orca when it opens.
+
+Every user action is a history entry with `by: user`; `humanqa.py watch` prints them for you: `REPORT` (new),
+`REOPENED` (still wrong: the line carries their reason), `VERIFIED`, `USER` (note edited, box drawn: `show` prints the
+box as a `sheet.py --crop` argument). Keep `watch` running for the session and act on each line.
+
+Status flow, and what the tab shows for each: `open` → `fixing` (set it when you start, so the user sees you're on
+it) → `fixed` (only after `repro --rom NEW` so the tab has a before/after; the note says what changed and the build)
+→ `verified` by the user, or `open` again with their reason. `wontfix` / `dup` need a reason in the note.
+
+## Start a session from the CLI
 
 ```
 python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.sfc --strings build/strings.tsv [--sav save.srm]
@@ -53,7 +79,8 @@ humanqa.py repro N --rom build/NEW.sfc   # same input on the fixed build: repro/
   redraws from the new ROM. When the box was already open at the rewind point, verify from a cold boot with the
   report's `sram.srm` (`emu.py --sav`) or a warp.
 - Read `compare.png` yourself. Then `humanqa.py status N fixed --note "what changed, build sha1"` (or `wontfix` /
-  `dup` with the reason). Rebuild and smoke as for any fix (SKILL.md: user-reported bugs).
+  `dup` with the reason). Rebuild and smoke as for any fix (SKILL.md: user-reported bugs). `fixed` asks the user to
+  check: never set `verified` yourself.
 - Ask the user to check a fix in place: `humanqa.py play build/NEW.sfc --report N` starts from that report's rewind
   state (it warns when the state comes from another build).
 

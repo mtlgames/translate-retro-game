@@ -8,7 +8,10 @@
     python -X utf8 humanqa.py list [--open]
     python -X utf8 humanqa.py show N
     python -X utf8 humanqa.py repro N [--rom NEW.sfc]  replay the report headless; compare with what the player saw
-    python -X utf8 humanqa.py status N fixed|open|wontfix|dup [--note TEXT]
+    python -X utf8 humanqa.py status N open|fixing|fixed|verified|wontfix|dup [--note TEXT] [--by agent|user]
+    python -X utf8 humanqa.py serve [--orca] [--rom BUILD] [--port 8765] [--play-arg=--strings=build/strings.tsv]..
+                                    the Orca tab (humanqa_ui.py): sessions, report feed, before/after, accept or
+                                    send back; each user action lands in history (by=user) and watch prints it
 
 play (SNES, MesenCE or Mesen2): opens the Mesen window with lua/humanqa.lua running. On HOTKEY (default Insert:
 Mesen binds every F-key) a small window shows the captured frame and asks what is wrong; Enter files it, Esc files
@@ -35,7 +38,8 @@ import sheet  # noqa: E402
 
 PARTS = {".mraw": "shot.mraw", ".png": "shot.png",".now.mss": "now.mss", ".rewind.mss": "rewind.mss", ".route.txt": "route.txt",
          ".text.txt": "text.txt", ".srm": "sram.srm"}
-STATUSES = ("open", "fixed", "wontfix", "dup")
+# open -> fixing (agent on it) -> fixed (agent: check it) -> verified (user) | open again (user: still wrong)
+STATUSES = ("open", "fixing", "fixed", "verified", "wontfix", "dup")
 NOMASK = (1 << 64) - 1  # keys can be wider than an address (block keys: 1 << 40 | offset)
 
 
@@ -182,6 +186,41 @@ def ask_note(n, shot):
         return "", True
 
 
+def bring_to_front(pid, timeout=20):
+    """Windows: raise the emulator's main window. Started from the Orca tab (a background process), Mesen opens
+    behind Orca and, pausing in the background, sits there; Windows only lets the foreground process hand focus over,
+    so tap Alt first (the usual way past the foreground lock). Returns whether a window was raised."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        owner = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and u.IsWindowVisible(hwnd) and u.GetWindowTextLengthW(hwnd) > 0:
+            title = ctypes.create_unicode_buffer(256)
+            u.GetWindowTextW(hwnd, title, 256)
+            if title.value.startswith("Mesen"):  # the game window, not the script window
+                found.append(hwnd)
+        return True
+    end = time.time() + timeout
+    while time.time() < end and not found:
+        u.EnumWindows(each, 0)
+        if not found:
+            time.sleep(0.5)
+    if not found:
+        return False
+    hwnd = found[0]
+    u.keybd_event(0x12, 0, 0, 0)  # VK_MENU down/up
+    u.keybd_event(0x12, 0, 2, 0)
+    u.ShowWindow(hwnd, 9)  # SW_RESTORE
+    return bool(u.SetForegroundWindow(hwnd))
+
+
 def reports(inbox):
     out = []
     for d in sorted(glob.glob(os.path.join(inbox, "[0-9][0-9][0-9]*"))):
@@ -203,8 +242,26 @@ def load_report(inbox, n):
 
 
 def save_report(inbox, rep):
-    with open(os.path.join(report_dir(inbox, rep["n"]), "report.json"), "w", encoding="utf-8") as f:
+    """Atomic: the Orca tab (serve) and the agent's CLI write the same file."""
+    path = os.path.join(report_dir(inbox, rep["n"]), "report.json")
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rep, f, indent=2, ensure_ascii=False)
+    for _ in range(20):  # Windows refuses the replace while a reader has the file open
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, path)
+
+
+def add_history(rep, status=None, note="", by="agent", **extra):
+    """status None keeps the current one (a note, a box). by: agent (CLI) or user (the Orca tab)."""
+    if status:
+        rep["status"] = status
+    rep.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "status": rep["status"],
+                                          "note": note or "", "by": by, **extra})
 
 
 def summary(rep):
@@ -240,7 +297,8 @@ def finalize(signal, inbox, ctx):
         return None
     rep = {"n": n, "id": rid, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "note": note, "status": "open",
            "rom": ctx["rom"], "rom_sha1": ctx["rom_sha1"], "strings": ctx["strings"], "ranges": ctx["ranges"],
-           "hooks": ctx["hooks"], "vars": ctx.get("vars", []), "frame": meta["frame"], "rewind_frame": meta.get("rewind_frame"),
+           "hooks": ctx["hooks"], "vars": ctx.get("vars", []), "mask": ctx["mask"],
+           "script_dir": os.path.abspath(ctx["script_dir"]), "frame": meta["frame"], "rewind_frame": meta.get("rewind_frame"),
            "text": resolve_text(os.path.join(dest, "text.txt"), ctx["table"], meta["frame"], ctx["script_dir"],
                                 ctx["mask"]),
            "history": []}
@@ -316,6 +374,10 @@ def cmd_play(a):
     emu.kill_with_us(p.pid)
     print(f"playing {os.path.basename(rom)}: press {a.hotkey} in the game window to report. Reports: {inbox}",
           flush=True)
+    time.sleep(1.5)  # the script window opens after the game window and takes focus; raise the game after it
+    if not bring_to_front(p.pid) and os.name == "nt":
+        print("could not raise the Mesen window: switch to it (the game waits while it's in the background)",
+              flush=True)
     err = os.path.join(stage, "lua_error.txt")
     try:
         while True:
@@ -337,15 +399,27 @@ def cmd_play(a):
     return 0
 
 
+def user_events(r):
+    """(key, line) per thing the agent must act on: the report itself, then each entry the user made in the Orca
+    tab (still wrong, verified, note edited, box drawn)."""
+    yield (r["n"], -1), "REPORT " + summary(r)
+    for i, h in enumerate(r.get("history") or []):
+        if h.get("by") == "user":
+            what = {"open": "REOPENED", "verified": "VERIFIED"}.get(h["status"], "USER")
+            yield (r["n"], i), f"{what} {r['n']:03d} [{r['status']}] {h.get('note') or ''}".rstrip()
+
+
 def cmd_watch(a):
     inbox = os.path.abspath(a.inbox)
-    seen = set() if a.all else {r["n"] for r in reports(inbox)}
+    seen = set() if a.all else {k for r in reports(inbox) for k, _ in user_events(r)}
     print(f"watching {inbox}", flush=True)
     while True:
         for r in reports(inbox):
-            if r["n"] not in seen and r["status"] == "open":
-                seen.add(r["n"])
-                print("REPORT " + summary(r) + f"  dir {report_dir(inbox, r['n'])}", flush=True)
+            for key, line in user_events(r):
+                if key not in seen:
+                    seen.add(key)
+                    if key[1] >= 0 or r["status"] == "open":
+                        print(f"{line}  dir {report_dir(inbox, r['n'])}", flush=True)
         time.sleep(1)
 
 
@@ -371,8 +445,13 @@ def cmd_show(a):
             print("      " + "  |  ".join(f"{k}: {v}" for k, v in row.items() if v))
     if not r.get("text"):
         print("  no string ids (no strings.tsv hit): read the shot and search the script")
+    if r.get("box"):
+        x, y, w, h = r["box"]
+        print(f"  the player boxed x={x} y={y} w={w} h={h} (frame pixels): sheet.py --crop {x},{y},{w},{h}")
+    for p in r.get("repros") or []:
+        print(f"  repro {p['at']}  {os.path.basename(p['rom'])}  {p['verdict']}  {p['compare']}")
     for h in r.get("history") or []:
-        print(f"  {h['at']}  {h['status']}  {h.get('note', '')}")
+        print(f"  {h['at']}  {h.get('by', 'agent'):5} {h['status']:8} {h.get('note', '')}")
     return 0
 
 
@@ -409,19 +488,23 @@ def cmd_repro(a):
         verdict = "exact" if diff == 0 else f"drifted ({diff:.1%} of pixels differ: the route may not replay this scene)"
         print(f"repro on the reported build: {verdict}")
     else:
-        print(f"new build: {diff:.1%} of pixels differ from the reported frame (expected where the fix shows). "
+        verdict = f"{diff:.1%} of pixels differ"
+        print(f"new build: {verdict} from the reported frame (expected where the fix shows). "
               "Stale-state risk: a state from the old build can keep its text pointers; garbled text here is not "
               "proof the fix failed")
     print(f"compare  {cmp_png}  (left: what the player saw, right: this build)")
+    r = load_report(inbox, a.n)  # re-read: the Orca tab may have written meanwhile
+    r.setdefault("repros", []).append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "rom": rom, "sha1": sha1(rom),
+                                       "same": same, "diff": diff, "verdict": verdict,
+                                       "compare": os.path.relpath(cmp_png, d).replace("\\", "/")})
+    save_report(inbox, r)
     return 0
 
 
 def cmd_status(a):
     inbox = os.path.abspath(a.inbox)
     r = load_report(inbox, a.n)
-    r["status"] = a.status
-    r.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "status": a.status,
-                                        "note": a.note or ""})
+    add_history(r, a.status, a.note, by=a.by)
     save_report(inbox, r)
     print(summary(r))
     return 0
@@ -465,11 +548,22 @@ def main(argv=None):
     st.add_argument("n", type=int)
     st.add_argument("status", choices=STATUSES)
     st.add_argument("--note")
+    st.add_argument("--by", default="agent", choices=("agent", "user"))
     st.add_argument("--inbox", default=argparse.SUPPRESS)
+    sv = sub.add_parser("serve", help="the Orca tab: report feed, before/after, accept or send back, play sessions")
+    sv.add_argument("--rom", help="default build for 'Start session' (default: newest build/*.sfc)")
+    sv.add_argument("--port", type=int, default=8765)
+    sv.add_argument("--orca", action="store_true", help="open it in an Orca browser tab, split right")
+    sv.add_argument("--play-arg", action="append", default=[],
+                    help="extra play flag for sessions started from the tab, e.g. --play-arg=--strings=build/strings.tsv")
+    sv.add_argument("--inbox", default=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     for k in ("rom", "strings", "sav", "state", "emu", "inbox"):
         if getattr(a, k, None):
             setattr(a, k, emu.winpath(getattr(a, k)))
+    if a.cmd == "serve":
+        import humanqa_ui
+        return humanqa_ui.serve(a)
     return {"play": cmd_play, "watch": cmd_watch, "list": cmd_list, "show": cmd_show, "repro": cmd_repro,
             "status": cmd_status}[a.cmd](a)
 

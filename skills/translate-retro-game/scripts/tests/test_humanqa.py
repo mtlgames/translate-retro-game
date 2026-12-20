@@ -84,6 +84,70 @@ class Inbox(unittest.TestCase):
             self.assertIn("text b01", r.stdout)
 
 
+class Tab(unittest.TestCase):
+    """humanqa_ui (the Orca tab): user actions land in history with by=user and watch reports them."""
+    def setUp(self):
+        import threading
+        import urllib.request
+        import humanqa_ui
+        from http.server import ThreadingHTTPServer
+        self.urllib = urllib.request
+        self.tmp = tempfile.mkdtemp()
+        self.inbox = os.path.join(self.tmp, "inbox")
+        Inbox.stage(None, self.inbox, "s_f0000100", 100)
+        ctx = {"rom": os.path.join(self.tmp, "t.sfc"), "rom_sha1": "0" * 40, "strings": None, "ranges": None,
+               "hooks": [], "vars": [], "table": {}, "script_dir": self.tmp, "no_prompt": True, "mask": humanqa.NOMASK}
+        humanqa.finalize(os.path.join(self.inbox, "_incoming", "s", "s_f0000100.json"), self.inbox, ctx)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = self.server.server_address[1]
+        opts = type("O", (), {"rom": None, "port": port, "play_arg": []})()
+        self.server.RequestHandlerClass = humanqa_ui.make_handler(self.inbox, humanqa_ui.Session(), opts)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def call(self, path, body=None, origin=None):
+        import urllib.error
+        req = self.urllib.Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
+                                  headers={"Content-Type": "application/json", **({"Origin": origin} if origin else {})})
+        try:
+            with self.urllib.urlopen(req) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_actions_history_watch_and_guards(self):
+        code, page = self.call("/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Human QA", page)
+        code, data = self.call("/api/state")
+        self.assertEqual(json.loads(data)["reports"][0]["n"], 1)
+        self.assertEqual(self.call("/files/1/shot.png")[0], 200)
+        self.assertEqual(self.call("/files/1/now.mss")[0], 404)  # only images, by name
+        self.assertEqual(self.call("/files/1/..%2Freport.json")[0], 404)
+        self.assertEqual(self.call("/api/report/1", {"action": "reject"})[0], 400)  # sending back needs a reason
+        self.assertEqual(self.call("/api/report/1", {"action": "box", "box": [1, 2]})[0], 400)
+        self.assertEqual(self.call("/api/report/1", {"action": "verify"}, origin="https://evil.example")[0], 403)
+        self.assertEqual(self.call("/api/session", {"action": "start", "rom": "C:/Windows/notepad.exe"})[0], 400)
+        r = humanqa.load_report(self.inbox, 1)
+        humanqa.add_history(r, "fixed", "shortened")
+        humanqa.save_report(self.inbox, r)
+        seen = {k for k, _ in humanqa.user_events(humanqa.load_report(self.inbox, 1))}
+        self.assertEqual(self.call("/api/report/1", {"action": "box", "box": [10, 20, 30, 8]})[0], 200)
+        self.assertEqual(self.call("/api/report/1", {"action": "reject", "note": "still clipped"})[0], 200)
+        r = humanqa.load_report(self.inbox, 1)
+        self.assertEqual((r["status"], r["box"]), ("open", [10, 20, 30, 8]))
+        self.assertEqual([h["by"] for h in r["history"]], ["agent", "user", "user"])
+        new = [line for k, line in humanqa.user_events(r) if k not in seen]
+        self.assertEqual(len(new), 2)
+        self.assertTrue(new[1].startswith("REOPENED 001 [open] still clipped"), new)
+        out = run(SCRIPTS / "humanqa.py", "--inbox", self.inbox, "show", "1").stdout
+        self.assertIn("boxed x=10 y=20 w=30 h=8", out)
+
+
 @unittest.skipUnless(os.environ.get("MESEN"), "set MESEN to a Mesen.exe to run the live capture on a tiny ROM")
 class Capture(unittest.TestCase):
     def test_report_has_rom_text_address_route_and_replays_exactly(self):
