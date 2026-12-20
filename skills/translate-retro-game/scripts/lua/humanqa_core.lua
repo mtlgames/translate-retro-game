@@ -50,10 +50,10 @@ function HQ.start(B)
     L.on_read(tonumber(lo, 16), tonumber(hi, 16), function(addr) note_text(addr) end)
   end
 
-  local function route(from, to)  -- inputs[from .. to - 1], run-length encoded
-    local out, cur, n = {}, nil, 0
-    for f = from, to - 1 do
-      local s = inputs[f] or "-"
+  local function route(from, to, lag)  -- inputs[from .. to - 1], run-length encoded; lag: frames past the press
+    local out, cur, n = {}, nil, 0       -- the replay needs to show the shot (they hold the last input)
+    for f = from, to - 1 + (lag or 0) do
+      local s = inputs[math.min(f, to - 1)] or "-"
       if s == cur then n = n + 1 else
         if cur then out[#out + 1] = n .. " " .. cur end
         cur, n = s, 1
@@ -83,7 +83,7 @@ function HQ.start(B)
       local copy
       if rw then
         copy = B.rewind(rw.handle, id)
-        L.write_file(id .. ".route.txt", route(rw.frame, p))
+        L.write_file(id .. ".route.txt", route(rw.frame, p, B.shot_lag))
       end
       L.write_file(id .. ".text.txt", table.concat(lines, "\n") .. "\n")
       if #rlines > 0 then L.write_file(id .. ".raw.txt", table.concat(rlines, "\n") .. "\n") end
