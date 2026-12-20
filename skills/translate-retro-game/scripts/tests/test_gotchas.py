@@ -475,6 +475,16 @@ SYSTEM, DEBUGGER, DRAW_PC, PTR = "psx", true, 0x80043A64, "a2"
 for _ = 1, 2 do bpfn() end
 L.finish(0)
 assert(written["log.txt"]:find("TEXT 80100010 f0 82A0\\n", 1, true), "drawlog runs on PCSX (LuaJIT)")
+'''),
+            ("pcsx_lib.lua", pcsx, '''
+SYSTEM, DEBUGGER, DRAW_PC, PTR = "psx", true, 0x80043A64, "a2"
+local named = 0
+''' + (SCRIPTS / "lua/probes/drawlog.lua").read_text(encoding="utf-8") + '''
+L.text = function(a) assert(a == 0x80100010); named = named + 1 end  -- humanqa's core defines it
+for _ = 1, 3 do bpfn() end
+L.finish(0)
+local _, lines = written["log.txt"]:gsub("TEXT 80100010", "")
+assert(lines == 1 and named == 2, "under humanqa drawlog names a string on every draw and logs it once")
 ''')]
         for name, prelude, assertions in cases:
             state = lua.luaL_newstate()

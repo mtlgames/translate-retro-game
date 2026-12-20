@@ -100,7 +100,9 @@ humanqa.py play build/GAME.nds --strings build/strings.tsv --hook tools/lua/text
 - A hook that logs each line once (a `seen` table, as coverage probes do) names a string only the first time the
   session reads it; a line shown again later is missing from the report. When writing or updating a hook for play,
   log every read with `if L.event then L.event(line) else once(line) end`: `L.event` exists only under humanqa,
-  so `emu.py` runs keep their once-per-run log, and humanqa keeps log.txt to one line per event.
+  so `emu.py` runs keep their once-per-run log, and humanqa keeps log.txt to one line per event. A hook that logs
+  `TEXT` lines does the same with `if L.text then L.text(key) end` on a repeat read, as `probes/drawlog.lua` (a
+  good `--hook` for compressed text on SNES, GBA and PS1) and `probes/textcover.lua` do.
 
 ## Pick up reports
 

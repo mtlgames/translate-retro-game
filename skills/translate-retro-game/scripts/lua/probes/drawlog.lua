@@ -28,7 +28,7 @@ else
 end
 local jumps = {}  -- code -> fixed bank, or false: the bank is the token's third byte
 for code, bank in (JUMP or ""):gmatch("(%x%x)=?(%x*)") do jumps[tonumber(code, 16)] = tonumber(bank, 16) or false end
-local seen, recent = {}, {}  -- recent: the last 8 logged {start, bytes}
+local seen, recent, logged = {}, {}, {}  -- recent: the last 8 logged {start, bytes}; logged: keys written
 local function pointer()
   local p = 0
   if type(spec) == "number" then
@@ -63,7 +63,10 @@ local function hook()
   end
   local bytes = table.concat(t)
   local key = start .. " " .. bytes
-  if seen[key] then return end
+  if seen[key] then
+    if L.text and logged[key] then L.text(start) end  -- humanqa: name a string on every draw, log it once
+    return
+  end
   seen[key] = true
   for _, r in ipairs(recent) do  -- a later position of a string just logged: a per-character routine (tybo $C2:1421)
     local k = (start - r[1]) * 2
@@ -71,6 +74,7 @@ local function hook()
   end
   table.insert(recent, 1, { start, bytes })
   recent[9] = nil
+  logged[key] = true
   L.log(string.format("TEXT %X f%d %s", start, L.frame, bytes))
 end
 if psx then L.on_exec(pc, hook) else L.on_exec(pc, pc, hook) end
