@@ -8,6 +8,8 @@ gets a screenshot, a replay of the last few seconds and the line of text on scre
 - **In Orca:** ask the agent to open the Human QA tab. Pick a build in the header and click **Start session**.
 - **Without Orca:** ask the agent to start a play session; the emulator window opens by itself.
 
+- **By hand (no agent needed):** see *Start it yourself* at the end.
+
 The game opens in its emulator with your usual controls. A small script window opens beside it (Mesen and
 DeSmuME: a Lua window; PS1: a "Human QA" panel). **Leave it open**: closing it stops reporting.
 
@@ -48,3 +50,34 @@ everywhere in the game ("never use 'thou'", "call him Captain, not Boss"), say s
   ask the agent to continue from your last session's save.
 - "Maybe the same problem as #N" on a report is a hint; the agent decides.
 - Close the emulator to end the session. Reports you filed are kept even if you close it with the note window open.
+
+## Start it yourself
+
+Everything above is one script, `humanqa.py`, in the skill's `scripts/` folder (written `SKILL/` below). Run it
+from the game project's folder (the one with `build/` and `tools/`).
+
+Open the tab, then use **Start session** there (drop `--orca` to get a link for any browser):
+
+```
+python -X utf8 SKILL/humanqa.py serve --orca --play-arg=--strings=build/strings.tsv
+```
+
+Or play straight from a terminal, without the tab:
+
+```
+python -X utf8 SKILL/humanqa.py play build/GAME.sfc --strings build/strings.tsv
+```
+
+- The build's own file: `.sfc` (SNES), `.gba`, `.nds`, or the `.cue` of a PS1 disc.
+- `--sav FILE`: start from a save. Each session's save is kept in `work/qa/human/_run/<session>/`; pass it to
+  continue where you stopped. PS1 needs a memory card: `--sav card.mcd`.
+- `--report N`: start a few seconds before report N (to check its fix).
+- Games whose text needs the project's own hook (most NDS and PS1 projects) need it here too, or reports won't name
+  the line; ask the agent once for the exact flags, e.g. `--hook tools/lua/textlog.lua --text-convert
+  tools/textcov.py:convert`.
+- With the tab, put those flags in `--play-arg=` (one per flag) so every session started there uses them.
+
+See your reports without the tab: `python -X utf8 SKILL/humanqa.py list --open`, then `show N` for one.
+
+Starting by hand only collects reports in `work/qa/human/`. Nothing is fixed until an agent picks them up: play
+first, then tell the agent "fix the open human QA reports".
