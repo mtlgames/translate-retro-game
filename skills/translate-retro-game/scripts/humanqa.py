@@ -611,6 +611,66 @@ def summary(rep):
     return f"{rep['n']:03d} [{rep['status']}] {rep.get('note') or '(no note)'}{likely}{dup}"
 
 
+FETCH_NAME = {"snes": "mesen", "gba": "mesen", "nds": "desmume", "psx": "pcsx"}
+
+
+def emulator_exe(system, exe=None):
+    return os.path.abspath(exe) if exe else emu.find_emu(system, required=False)
+
+
+def emulator_id(system, exe):
+    """Which emulator build a session plays on: the fetch_emu.py release (SOURCE.txt beside it or a folder up), the
+    QA fork or stock, and the exe's size (a stand-in for its version when there is no SOURCE.txt)."""
+    if not exe or not os.path.isfile(exe):
+        return None
+    d, release = os.path.dirname(exe), None
+    for up in (d, os.path.dirname(d), os.path.dirname(os.path.dirname(d))):
+        src = os.path.join(up, "SOURCE.txt")
+        if os.path.isfile(src):
+            release = open(src, encoding="utf-8", errors="replace").readline().strip() or None
+            break
+    side = {"snes": emu.HEADLESS, "gba": emu.HEADLESS, "nds": emu.DS_HEADLESS}.get(system)
+    headless = side and os.path.join(d, side)
+    headless = headless if headless and os.path.isfile(headless) else None
+    if system == "psx":
+        fork = emu.PCSX_QA in open(exe, "rb").read()
+    else:
+        fork = bool(headless) or (system == "nds" and b"--headless" in open(exe, "rb").read())
+    return {"exe": os.path.basename(exe), "release": release, "fork": fork, "size": os.path.getsize(exe),
+            "headless": headless and os.path.basename(headless),
+            "headless_mtime": headless and int(os.path.getmtime(headless)), "mtime": int(os.path.getmtime(exe))}
+
+
+def emulator_notes(system, eid):
+    """Session start: what could make the agent's replays of this session's reports differ from what was played."""
+    if not eid:
+        return []
+    name, fetch = eid["exe"], FETCH_NAME[system]
+    out = []
+    if eid["headless"] and abs(eid["headless_mtime"] - eid["mtime"]) > 86400:
+        out.append(f"warning: {eid['headless']} and {name} were installed at different times: if they come from "
+                   f"different releases, the agent's replays can drift from what you play. Reinstall both: "
+                   f"fetch_emu.py {fetch} --force")
+    if not eid["fork"]:
+        out.append(f"note: {name} is a stock build, not the QA fork (fetch_emu.py {fetch}): reports replay on it as "
+                   "they are, slower; updating it later can change how older reports replay")
+    return out
+
+
+def emulator_changed(r, eid):
+    """repro/regress: the emulator differs from the one the report was filed on (None when same or unknown)."""
+    was = r.get("emulator")
+    if not was or not eid:
+        return None
+    same = (was.get("release") and was.get("release") == eid.get("release")) or \
+        (not was.get("release") and was.get("size") == eid.get("size") and was.get("exe") == eid.get("exe"))
+    if same:
+        return None
+    label = lambda e: f"{e.get('exe')} {e.get('release') or 'size ' + str(e.get('size'))}"
+    return (f"note: report {r['n']:03d} was filed on {label(was)}; this replay runs on {label(eid)}: drift can be the "
+            "emulator, not the route")
+
+
 def move_settled(src, dst, wait=5.0):
     """Move a file the emulator may still hold open (Windows refuses the move meanwhile). Past the wait, copy it and
     leave the original: the report is filed and the session goes on, whatever the emulator does with its handle."""
@@ -656,7 +716,7 @@ def finalize(signal, inbox, ctx):
            "rom": ctx["rom"], "rom_sha1": ctx["rom_sha1"], "strings": ctx["strings"], "ranges": ctx["ranges"],
            "hooks": ctx["hooks"], "vars": ctx.get("vars", []), "mask": ctx["mask"],
            "script_dir": os.path.abspath(ctx["script_dir"]), "frame": meta["frame"], "rewind_frame": meta.get("rewind_frame"),
-           "text_convert": conv or None, "root": ctx.get("root"),
+           "text_convert": conv or None, "root": ctx.get("root"), "emulator": ctx.get("emulator"),
            "text": resolve_text([os.path.join(dest, "text.txt"), os.path.join(dest, "text.conv.txt")], ctx["table"],
                                 meta["frame"], ctx["script_dir"], ctx["mask"]),
            "history": []}
@@ -827,6 +887,12 @@ def cmd_play(a):
          "ERRFILE": os.path.join(stage, "lua_error.txt").replace("\\", "/"), "SYSTEM": system, "LIVE": True,
          "SESSION": session, "HOTKEY": a.hotkey, "QA_RANGES": ranges or None,
          "STATE_IN": state and os.path.abspath(state).replace("\\", "/")}
+    eid = emulator_id(system, emulator_exe(system, a.emu))
+    if eid:
+        print(f"emulator: {eid['exe']} ({eid['release'] or 'no SOURCE.txt'}, "
+              f"{'QA fork' if eid['fork'] else 'stock'})", flush=True)
+    for line in emulator_notes(system, eid):
+        print(line, flush=True)
     if system in ("snes", "gba"):
         p, save_live, cleanup, kept = launch_mesen(a, rom, system, g, rundir)
     elif system == "psx":
@@ -839,6 +905,7 @@ def cmd_play(a):
            "ranges": ranges, "hooks": [os.path.abspath(h) for h in a.hook or []], "vars": a.var or [], "table": table,
            "script_dir": a.script_dir, "no_prompt": a.no_prompt, "mask": a.mask, "system": system,
            "save_file": save_live, "debugger": bool(g.get("DEBUGGER")), "text_convert": a.text_convert,
+           "emulator": eid and {k: eid[k] for k in ("exe", "release", "fork", "size")},
            "root": os.getcwd()}
     if a.text_convert and not a.hook:
         print("note: --text-convert maps what a --hook logs; without one there are no raw events", file=sys.stderr)
@@ -1018,6 +1085,9 @@ def cmd_repro(a):
     same = sha1(rom) == r["rom_sha1"]
     out = os.path.join(d, "repro", ("orig" if same else os.path.splitext(os.path.basename(rom))[0]))
     argv = [rom, "--out", out, "--state-in", rw, "--route", route] + replay_flags(r, a.emu)
+    changed = emulator_changed(r, emulator_id(r.get("system", "snes"), emulator_exe(r.get("system", "snes"), a.emu)))
+    if changed:
+        print(changed, flush=True)
     rc = emu.main(argv)
     final, shot = os.path.join(out, "final.png"), os.path.join(d, "shot.png")
     if rc != 0 or not os.path.exists(final):
@@ -1072,6 +1142,10 @@ def cmd_regress(a):
         d = report_dir(inbox, r["n"])
         out = os.path.join(d, "regress", os.path.splitext(os.path.basename(rom))[0])
         argv = [rom, "--out", out, "--state-in", state_file(d, "rewind"), "--route", os.path.join(d, "route.txt")]
+        sysname = r.get("system", "snes")
+        note = emulator_changed(r, emulator_id(sysname, emulator_exe(sysname, a.emu)))
+        if note:
+            print(note, flush=True)
         rc = emu.main(argv + replay_flags(r, a.emu, probe=False))
         final = os.path.join(out, "final.png")
         if rc != 0 or not os.path.exists(final):

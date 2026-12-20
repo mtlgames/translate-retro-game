@@ -270,6 +270,37 @@ class Settled(unittest.TestCase):
             self.assertFalse(os.path.exists(src))
 
 
+class EmulatorCheck(unittest.TestCase):
+    def test_release_fork_mixed_install_and_changed_emulator(self):
+        with tempfile.TemporaryDirectory() as d:
+            mesen = os.path.join(d, "mesen")
+            os.makedirs(mesen)
+            exe = os.path.join(mesen, "Mesen.exe")
+            Path(exe).write_bytes(b"MZ stock")
+            Path(mesen, "SOURCE.txt").write_text("mesen 2.1.0\nhttps://example.invalid\n")
+            stock = humanqa.emulator_id("snes", exe)
+            self.assertEqual((stock["release"], stock["fork"]), ("mesen 2.1.0", False))
+            notes = humanqa.emulator_notes("snes", stock)
+            self.assertTrue(len(notes) == 1 and notes[0].startswith("note: Mesen.exe is a stock build"), notes)
+            # the fork: mesen-headless beside it; one copied in a month later reads as a mixed install
+            head = os.path.join(mesen, "mesen-headless.exe")
+            Path(head).write_bytes(b"MZ headless")
+            Path(mesen, "SOURCE.txt").write_text("mesen qa-3\n")
+            fork = humanqa.emulator_id("snes", exe)
+            self.assertTrue(fork["fork"])
+            self.assertEqual(humanqa.emulator_notes("snes", fork), [])
+            os.utime(head, (fork["mtime"] + 40 * 86400,) * 2)
+            mixed = humanqa.emulator_notes("snes", humanqa.emulator_id("snes", exe))
+            self.assertTrue(mixed and "installed at different times" in mixed[0], mixed)
+            # repro: same release says nothing; a newer one is named
+            r = {"n": 4, "emulator": {"exe": "Mesen.exe", "release": "mesen qa-3", "fork": True, "size": 1}}
+            self.assertIsNone(humanqa.emulator_changed(r, fork))
+            fork["release"] = "mesen qa-4"
+            self.assertIn("filed on Mesen.exe mesen qa-3; this replay runs on Mesen.exe mesen qa-4",
+                          humanqa.emulator_changed(r, fork))
+            self.assertIsNone(humanqa.emulator_changed({"n": 5}, fork))  # filed before reports recorded it
+
+
 class Noting(unittest.TestCase):
     def test_report_waits_for_its_note_only_while_the_session_lives(self):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

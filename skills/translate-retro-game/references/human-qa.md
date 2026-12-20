@@ -71,6 +71,10 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
 - Key mappings are the user's own: copied from the project Mesen's `settings.json`, DeSmuME's `desmume.ini`, or
   PCSX-Redux's portable settings (used in place). The session's save is kept in `work/qa/human/_run/<session>/` (the
   next session's `--sav`). PS1 needs a memory card: `--sav CARD.mcd`, else a copy of the emulator's `memcard1.mcd`.
+- Emulator: one build per project serves both sides, the window the user plays in and the headless replays
+  (`repro`, `regress`); the QA fork releases ship both (`fetch_emu.py mesen|desmume|pcsx`). `play` prints the build and
+  release and warns about a headless exe installed apart from its window exe, or a stock build; each report records
+  the build, and `repro`/`regress` say when they replay on a different one (drift may be the emulator, not the route).
 - DeSmuME stops on a modal "savestate does not match the ROM" box when `--state` comes from another build: use a state
   saved on this build, or `--sav`.
 
