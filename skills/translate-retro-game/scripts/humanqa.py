@@ -632,8 +632,9 @@ def emulator_id(system, exe):
     side = {"snes": emu.HEADLESS, "gba": emu.HEADLESS, "nds": emu.DS_HEADLESS}.get(system)
     headless = side and os.path.join(d, side)
     headless = headless if headless and os.path.isfile(headless) else None
-    if system == "psx":
-        fork = emu.PCSX_QA in open(exe, "rb").read()
+    if system == "psx":  # Windows: pcsx-redux.exe is upstream's launcher; the fork's code is in pcsx-redux.main
+        main = os.path.splitext(exe)[0] + ".main"
+        fork = emu.PCSX_QA in open(main if os.path.isfile(main) else exe, "rb").read()
     else:
         fork = bool(headless) or (system == "nds" and b"--headless" in open(exe, "rb").read())
     return {"exe": os.path.basename(exe), "release": release, "fork": fork, "size": os.path.getsize(exe),
