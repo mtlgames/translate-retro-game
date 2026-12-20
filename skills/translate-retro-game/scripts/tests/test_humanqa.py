@@ -158,6 +158,21 @@ class Rulings(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)  # no report 3
 
 
+@unittest.skipUnless(os.name == "nt", "Windows' speech recognizer")
+class Voice(unittest.TestCase):
+    def test_dictation_of_a_spoken_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            wav = os.path.join(d, "note.wav")
+            ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                  "$s.SetOutputToWaveFile($env:W); $s.Speak('This menu text is cut off. Call him the captain instead.');"
+                  " $s.Dispose()")
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=dict(os.environ, W=wav), check=True)
+            text, err = humanqa.dictate(wav)
+            self.assertIsNone(err)
+            words = set(re.findall(r"\w+", text.lower()))
+            self.assertGreaterEqual(len(words & {"menu", "text", "cut", "off", "call", "captain", "instead"}), 5, text)
+
+
 class Noting(unittest.TestCase):
     def test_report_waits_for_its_note_only_while_the_session_lives(self):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

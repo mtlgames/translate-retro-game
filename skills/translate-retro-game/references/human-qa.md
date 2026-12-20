@@ -62,6 +62,9 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
 - Tell the user: play normally, press Insert on anything wrong (PS1: or click **Report issue**), type a line, Enter
   (Esc = no note, Discard = pressed by accident). Keep the script window open (Mesen's and DeSmuME's Lua windows):
   closing it stops capture. `--hotkey` changes the key.
+- Voice notes (Windows): **Speak** (or F2) in the note window listens on the default microphone until a 2-second
+  pause, with Windows' built-in offline recognizer (no install, nothing leaves the machine), and puts the text in
+  the note to correct before Enter. Expect a wrong word or two: names and game terms come out as common words.
 - Key mappings are the user's own: copied from the project Mesen's `settings.json`, DeSmuME's `desmume.ini`, or
   PCSX-Redux's portable settings (used in place). The session's save is kept in `work/qa/human/_run/<session>/` (the
   next session's `--sav`). PS1 needs a memory card: `--sav CARD.mcd`, else a copy of the emulator's `memcard1.mcd`.

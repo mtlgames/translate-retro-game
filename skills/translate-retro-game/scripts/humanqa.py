@@ -21,7 +21,8 @@
 play: opens the emulator's window with lua/humanqa_core.lua and its backend running: SNES/GBA in MesenCE or Mesen2
 (lua/humanqa.lua), PS1 in PCSX-Redux (humanqa_pcsx.lua; also a "Report issue" button), NDS in the DeSmuME QA fork
 (humanqa_desmume.lua). PSP: PPSSPP has no Lua. On HOTKEY (default Insert: emulators bind most F-keys) a small
-window shows the captured frame and asks what is wrong; Enter files it, Esc files it with no note, Discard drops it.
+window shows the captured frame and asks what is wrong (typed, or Speak/F2 on Windows: offline dictation); Enter
+files it, Esc files it with no note, Discard drops it.
 Each report lands in INBOX/NNN/:
   shot.png      the frame at the press
   now.EXT       savestate at the press;  rewind.EXT  one from 2-10 s earlier (EXT: mss, sstate, dst)
@@ -183,6 +184,44 @@ def resolve_text(text_file, strings, frame, script_dir, mask=NOMASK, limit=8):
     return hits
 
 
+DICTATE_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Speech
+$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+if ($env:HQ_WAV) { $r.SetInputToWaveFile($env:HQ_WAV) } else { $r.SetInputToDefaultAudioDevice() }
+$r.InitialSilenceTimeout = [TimeSpan]::FromSeconds(6)
+$r.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.0)
+$parts = @(); $t0 = Get-Date
+while (((Get-Date) - $t0).TotalSeconds -lt [double]$env:HQ_MAX) {
+  try { $res = $r.Recognize([TimeSpan]::FromSeconds(15)) }
+  catch { if ($parts.Count) { break } else { throw } }  # a WAV that ran out after speech
+  if (-not $res) { break }
+  $parts += $res.Text
+  $r.InitialSilenceTimeout = [TimeSpan]::FromSeconds(2)  # a pause this long after speaking ends the note
+}
+$parts -join ' '
+"""
+
+
+def dictate(wav=None, max_s=30):
+    """Speech to text with Windows' built-in offline recognizer (System.Speech dictation, no install): listens on
+    the default microphone (or reads WAV) until a 2 s pause after speech. Returns (text, error)."""
+    if os.name != "nt":
+        return "", "voice notes need Windows' speech recognizer"
+    env = dict(os.environ, HQ_WAV=wav or "", HQ_MAX=str(max_s))
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", DICTATE_PS], env=env,
+                           capture_output=True, timeout=max_s + 30, creationflags=0x08000000)  # no console window
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "", str(e)
+    if p.returncode:
+        err = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        return "", next((l for l in err if l.strip()), "speech recognition failed")
+    return p.stdout.decode("utf-8", "replace").strip(), None
+
+
 def ask_note(n, shot):
     """(note, keep). A topmost window with the captured frame; stdin when Tk is missing."""
     try:
@@ -211,6 +250,40 @@ def ask_note(n, shot):
             bar.pack(fill="x", padx=6, pady=(0, 6))
             tk.Button(bar, text="File report", command=done).pack(side="left")
             tk.Button(bar, text="Discard", command=lambda: done(False, "")).pack(side="right")
+            if os.name == "nt":  # voice note: Windows' offline recognizer; the text lands in the entry to correct
+                import threading
+
+                def heard(text, err):
+                    if not root.winfo_exists():
+                        return
+                    speak.config(state="normal", text="Speak (F2)")
+                    if err:
+                        status.config(text=f"voice: {err}")
+                        return
+                    status.config(text="" if text else "voice: heard nothing")
+                    if text:
+                        cur = entry.get().rstrip()
+                        entry.delete(0, "end")
+                        entry.insert(0, (cur + " " if cur else "") + text)
+                    entry.focus_set()
+
+                def listen(_=None):
+                    if str(speak.cget("state")) == "disabled":
+                        return
+                    speak.config(state="disabled", text="Listening... speak now")
+                    status.config(text="a 2-second pause ends it")
+                    def work():
+                        text, err = dictate()
+                        try:
+                            root.after(0, heard, text, err)
+                        except (RuntimeError, tk.TclError):
+                            pass  # the window was closed while listening
+                    threading.Thread(target=work, daemon=True).start()
+                speak = tk.Button(bar, text="Speak (F2)", command=listen)
+                speak.pack(side="left", padx=6)
+                status = tk.Label(bar, fg="#666")
+                status.pack(side="left")
+                root.bind("<F2>", listen)
             root.bind("<Return>", lambda e: done())
             root.bind("<Escape>", lambda e: done(True, ""))
             root.protocol("WM_DELETE_WINDOW", lambda: done(True, ""))
