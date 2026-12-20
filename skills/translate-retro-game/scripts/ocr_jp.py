@@ -39,7 +39,8 @@ def main(argv=None):
     try:
         import numpy as np
         from rapidocr_onnxruntime import RapidOCR
-        engine = RapidOCR()
+        # shortcut: 2 threads, so parallel runs across projects do not each take every core; raise if one big run is too slow
+        engine = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
     except ImportError:
         engine = None
         print("rapidocr_onnxruntime not installed: prefilter only (pip install rapidocr_onnxruntime)", file=sys.stderr)
