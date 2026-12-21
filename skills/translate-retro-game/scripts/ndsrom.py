@@ -5,8 +5,11 @@ byte-exact against a retail dump; save() undoes it:
   - ndspy writes its RSA-signature offset into the zero gap at 0x1000;
   - it trims the image to the used size, a cart is 0xFF-padded to its full size;
   - it zero-pads the last file to 0x20 and rounds header 0x80 (used size) up, where a retail ROM with no
-    signature (0xFF there) ends at the last file's unaligned end. Header 0x80 and its CRC must still follow an
-    edit (trimmers cut at 0x80), so they are recomputed, not copied.
+    signature (0xFF there) ends at the last file's unaligned end. Header 0x80 must still follow an edit (trimmers
+    cut at 0x80), so it is recomputed, not copied;
+  - the header CRC (0x15E) stays the dump's: flashcart menus (Acekard/AKAIO savelist.bin, per-game fixes) key
+    games by title + game code + header CRC, and a patched header with a new CRC white-screened on an Acekard 2
+    while emulators booted it. Two reserved zero bytes (0xBE) are solved so the CRC still checks.
 """
 import struct
 import sys
@@ -24,8 +27,21 @@ def save(rom, orig):
 		end = max(struct.unpack_from("<%dI" % (size // 4), out, fat)[1::2], default=used)
 		del out[end:]
 		struct.pack_into("<I", out, 0x80, end)
-		struct.pack_into("<H", out, 0x15E, _common.crc16(out[:0x15E]))
+	if orig[0xBE:0xC0] == b"\0\0":  # reserved in retail headers
+		out[0xBE:0xC0] = crc_fill(out[:0xBE], out[0xC0:0x15E], struct.unpack_from("<H", orig, 0x15E)[0])
+	struct.pack_into("<H", out, 0x15E, _common.crc16(out[:0x15E]))
 	return bytes(out + b"\xff" * (len(orig) - len(out)))
+
+
+def crc_fill(head, tail, want):
+	"""The 2 bytes that make the header CRC-16 (0xA001, init 0xFFFF) of head + them + tail equal `want`."""
+	def back(c, bits):  # undo `bits` zero-input steps
+		for _ in range(bits):
+			c = ((c ^ 0xA001) << 1 | 1) if c & 0x8000 else c << 1
+		return c
+	for b in reversed(tail):
+		want = back(want, 8) ^ b
+	return (back(want, 16) ^ _common.crc16(head)).to_bytes(2, "little")
 
 
 if __name__ == "__main__":

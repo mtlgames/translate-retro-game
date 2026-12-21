@@ -316,6 +316,9 @@ class Gotchas(unittest.TestCase):
         new = ndsrom.save(rom, o)
         self.assertEqual(struct.unpack_from("<I", new, 0x80)[0], end + 4)  # used size follows the edit
         self.assertEqual(ndspy_rom.NintendoDSRom(new).files[1], b"y" * 9)
+        # header changed, CRC kept (flashcarts key games by it) and still valid
+        self.assertEqual(new[0x15E:0x160], o[0x15E:0x160])
+        self.assertEqual(_common.crc16(new[:0x15E]), struct.unpack_from("<H", o, 0x15E)[0])
 
     def test_iso_no_args_prints_usage(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / "iso9660.py")], capture_output=True)
