@@ -41,6 +41,8 @@ box as a `sheet.py --crop` argument). Keep `watch` running for the session and a
 Status flow, and what the tab shows for each: `open` → `fixing` (set it when you start, so the user sees you're on
 it) → `fixed` (only after `repro --rom NEW` so the tab has a before/after; the note says what changed and the build)
 → `verified` by the user, or `open` again with their reason. `wontfix` / `dup` need a reason in the note.
+The user can also delete a report in the tab: `NNN/` keeps only an empty `deleted` file, its number is not reused, and
+commands on it answer "no report N": drop it.
 
 The player's side (keys, notes, reviewing fixes) is in `references/human-qa-player.md`, also the tab's **Help**
 link: send the user there, or relay it, before their first session.

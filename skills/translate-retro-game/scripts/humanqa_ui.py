@@ -196,6 +196,11 @@ def make_handler(inbox, session, opts):
                 return self.json({"error": f"no report {n}"}, 404)
             r = hq.load_report(inbox, n)
             act, note = b.get("action"), str(b.get("note") or "").strip()
+            if act == "delete":
+                if hq.noting(r):  # the play session still writes to it
+                    return self.json({"error": "finish its note in the game first"}, 409)
+                hq.delete_report(inbox, n)
+                return self.json({"ok": True})
             rule = {"rule": True} if b.get("rule") is True and act in ("reject", "note") and note else {}
             if act == "verify":
                 hq.add_history(r, "verified", note, by="user")

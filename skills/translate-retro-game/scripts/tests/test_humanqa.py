@@ -478,6 +478,25 @@ class Tab(unittest.TestCase):
         out = run(SCRIPTS / "humanqa.py", "--inbox", self.inbox, "show", "1").stdout
         self.assertIn("boxed x=10 y=20 w=30 h=8", out)
 
+    def test_delete_removes_the_files_and_keeps_the_number(self):
+        d = Path(humanqa.report_dir(self.inbox, 1))
+        (d / "repro" / "a").mkdir(parents=True)
+        r = humanqa.load_report(self.inbox, 1)
+        humanqa.save_report(self.inbox, dict(r, noting=os.getpid()))
+        self.assertEqual(self.call("/api/report/1", {"action": "delete"})[0], 409)  # its note is being typed
+        humanqa.save_report(self.inbox, r)
+        self.assertEqual(self.call("/api/report/1", {"action": "delete"})[0], 200)
+        self.assertEqual([(p.name, p.stat().st_size) for p in d.iterdir()], [("deleted", 0)])
+        self.assertEqual(json.loads(self.call("/api/state")[1])["reports"], [])
+        self.assertEqual(self.call("/api/report/1", {"action": "delete"})[0], 404)
+        with self.assertRaises(SystemExit):  # an agent's repro that ends now doesn't bring it back
+            humanqa.save_report(self.inbox, r)
+        Inbox.stage(None, self.inbox, "s_f0000200", 200)
+        ctx = {"rom": r["rom"], "rom_sha1": r["rom_sha1"], "strings": None, "ranges": None, "hooks": [], "vars": [],
+               "table": {}, "script_dir": self.tmp, "no_prompt": True, "mask": humanqa.NOMASK}
+        new = humanqa.finalize(os.path.join(self.inbox, "_incoming", "s", "s_f0000200.json"), self.inbox, ctx)
+        self.assertEqual(new["n"], 2)
+
     def test_fix_after_play_holds_watch_until_the_session_ends(self):
         import threading
         import time

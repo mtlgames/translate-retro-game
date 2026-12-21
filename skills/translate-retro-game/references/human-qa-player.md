@@ -40,6 +40,7 @@ everywhere in the game ("never use 'thou'", "call him Captain, not Boss"), say s
   - **Play it on the new build**: opens the game a few seconds before that spot, on the fixed build.
   - **J** / **K**: next / previous report.
 - On any report you can drag a box on the frame to point at the exact spot, and edit your note.
+- **Delete** (bottom of a report) removes it and its files for good.
 - The **seen N/M strings** pill in the header shows which parts of the script nobody has played yet. Head
   there next.
 

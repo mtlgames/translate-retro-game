@@ -48,7 +48,7 @@ text.conv.txt, and the session's coverage into _incoming/<session>/conv/log.txt.
 the emulator is in the background (the note window has focus). Keep the Lua script window open: closing it stops
 capture. The session's save is kept in INBOX/_run/<session>/: continue with --sav.
 """
-import argparse, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import argparse, contextlib, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -552,16 +552,38 @@ def load_report(inbox, n):
 def save_report(inbox, rep):
     """Atomic: the Orca tab (serve) and the agent's CLI write the same file."""
     path = os.path.join(report_dir(inbox, rep["n"]), "report.json")
+    if os.path.exists(os.path.join(os.path.dirname(path), "deleted")):  # e.g. during a long repro
+        sys.exit(f"report {rep['n']} was deleted by the user")
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rep, f, indent=2, ensure_ascii=False)
+    replace_busy(tmp, path)
+
+
+def replace_busy(src, dst):
     for _ in range(20):  # Windows refuses the replace while a reader has the file open
         try:
-            os.replace(tmp, path)
+            os.replace(src, dst)
             return
         except PermissionError:
             time.sleep(0.05)
-    os.replace(tmp, path)
+    os.replace(src, dst)
+
+
+def delete_report(inbox, n):
+    """Delete a report's files. NNN/ stays with an empty `deleted` marker: a reused number would be one a running
+    `watch` has already seen, so the agent would never hear of the new report."""
+    d = report_dir(inbox, n)
+    marker = os.path.join(d, "deleted")
+    replace_busy(os.path.join(d, "report.json"), marker)
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif p != marker:
+            with contextlib.suppress(OSError):  # still open somewhere: the report is gone from the list anyway
+                os.remove(p)
+    open(marker, "w").close()
 
 
 def add_history(rep, status=None, note="", by="agent", **extra):

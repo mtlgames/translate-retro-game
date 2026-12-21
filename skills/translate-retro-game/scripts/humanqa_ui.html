@@ -157,6 +157,7 @@ const FILTERS = [
   ["all", "All", r => true],
 ];
 const LABEL = {open: "open", fixing: "agent fixing", fixed: "check fix", verified: "verified", wontfix: "won't fix", dup: "duplicate"};
+const EMPTY = $("detail").innerHTML;
 let S = null, raw = "", sel = null, filter = "all", drafts = {}, lastDetail = "", box = null, drag = null;
 
 function toast(msg, err) {
@@ -214,7 +215,7 @@ function render() {
     `<button data-f="${k}" class="${k === filter ? "on" : ""}">${label}<span class="n">${rs.filter(f).length}</span></button>`).join("");
   // list
   const shown = rs.filter(FILTERS.find(f => f[0] === filter)[2]);
-  if (sel == null && rs.length) sel = rs[0].n;
+  if (sel !== "cov" && !rs.some(r => r.n === sel)) sel = rs.length ? rs[0].n : null;
   $("list").innerHTML = shown.length ? shown.map(r => {
     const t = (r.text || [])[0], row = t && (t.rows || [])[0];
     return `<div class="card ${r.n === sel ? "sel" : ""}" data-n="${r.n}">
@@ -255,7 +256,7 @@ function renderCoverage() {
 function renderDetail() {
   if (sel === "cov") return renderCoverage();
   const r = S && S.reports.find(x => x.n === sel);
-  if (!r) return;
+  if (!r) { $("detail").innerHTML = EMPTY; lastDetail = ""; return; }
   const key = r.n + JSON.stringify(r);
   if (key === lastDetail) return;
   // never rebuild under the user's hands: typing (drafts keep the text anyway) or dragging a box.
@@ -264,6 +265,7 @@ function renderDetail() {
   if ((editing || drag) && lastDetail.startsWith(r.n + "{")) return;
   lastDetail = key; box = r.box || null;
   const d = drafts[r.n] || (drafts[r.n] = {});
+  const alike = (r.similar || []).filter(s => S.reports.some(x => x.n === s.n));  // not the deleted ones
   const repro = [...(r.repros || [])].reverse().find(p => !p.same) || [...(r.repros || [])].reverse()[0];
   const strings = (r.text || []).map((t, i) => {
     const row = (t.rows || [])[0] || {};
@@ -279,7 +281,7 @@ function renderDetail() {
   $("detail").innerHTML = `
     <h2>#${String(r.n).padStart(3, "0")} <span class="st ${r.status}">${LABEL[r.status] || r.status}</span></h2>
     <div class="meta">${esc(r.created)} · <code>${esc(base(r.rom))}</code> <code>${esc((r.rom_sha1 || "").slice(0, 10))}</code> · frame ${r.frame}</div>
-    ${(r.similar || []).length ? `<div class="dupe">Maybe the same problem as ${r.similar.map(s =>
+    ${alike.length ? `<div class="dupe">Maybe the same problem as ${alike.map(s =>
       `<a href="#" data-goto="${s.n}">#${String(s.n).padStart(3, "0")}</a> (${esc(s.why)})`).join(", ")}: the agent decides.</div>` : ""}
     ${fixed ? `<section class="callout"><b>The agent says this is fixed.</b> Check the before/after below, or play it on the new build.
       <div class="row"><textarea id="verdict" placeholder="Still wrong? Say what (required to send it back)">${esc(d.verdict || "")}</textarea></div>
@@ -308,6 +310,7 @@ function renderDetail() {
     <section class="row">
       ${fixed ? "" : `<button data-act="playfix">Play from here</button>`}
       ${["verified", "wontfix", "dup"].includes(r.status) ? `<button data-act="reopen">Reopen</button>` : `<button data-act="wontfix">Won't fix</button>`}
+      <button class="warn" data-act="delete">Delete</button>
     </section>`;
   const img = $("shot");
   img.onload = drawBox;
@@ -356,6 +359,17 @@ document.addEventListener("click", async e => {
   const r = S.reports.find(x => x.n === sel), act = a.dataset.act, d = drafts[sel] || {};
   if (act === "playfix") {
     if (await post("/api/session", {action: "start", report: sel})) { toast("Starting the game from the rewind point..."); }
+    return;
+  }
+  if (act === "delete") {
+    const n = sel;
+    if (!confirm(`Delete report #${String(n).padStart(3, "0")}? Its shot, save states and history are gone for good.`
+        + (r.accepted ? " Later builds are no longer checked against its accepted frame." : ""))) return;
+    if (!await post(`/api/report/${n}`, {action: "delete"})) return;
+    const ns = [...$("list").querySelectorAll(".card")].map(c => +c.dataset.n), i = ns.indexOf(n);
+    S.reports = S.reports.filter(x => x.n !== n); delete drafts[n];
+    if (sel === n) { sel = ns[i + 1] ?? ns[i - 1] ?? null; lastDetail = ""; }
+    render(); toast("Report deleted");
     return;
   }
   const note = act === "reject" || act === "verify" ? ($("verdict") ? $("verdict").value : "") : "";
