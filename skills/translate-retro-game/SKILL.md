@@ -50,7 +50,7 @@ Ask once per project, with your harness's question tool (Claude Code: `AskUserQu
 - whether specs and plans need approval or are pre-approved (keep going through checkpoints, report at the end);
 - which text drawn as graphics (titles, menus, banners), if any, stays Japanese (default: all in scope);
 - saves, memory cards or savestates the user already has (a head start while the debug tool is built, not a substitute);
-- the review agent (`agent[:model[:effort]]`, agent one of claude, codex, opencode) for independent reviews when there are no subagents (`references/translation.md` §Review). Default: this agent and model, e.g. `claude:claude-opus-5-5:high`; a harness that names one in its prompt wins.
+- the review agent (`agent[:model[:effort]]`, agent one of claude, codex, opencode, antigravity) for independent reviews when there are no subagents (`references/translation.md` §Review). Default: this agent and model, e.g. `claude:claude-opus-5-5:high`; a harness that names one in its prompt wins.
 
 ## Step 0: Set up the repo (once; skip if AGENTS.md or CLAUDE.md already lists build/check/smoke commands)
 

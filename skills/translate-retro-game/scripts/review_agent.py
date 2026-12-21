@@ -6,19 +6,21 @@ SPEC is agent[:model[:effort]] (the review agent in docs/decisions.md), agent on
   claude    claude:claude-opus-5-5:high      claude -p, only Read/Grep/Glob allowed
   codex     codex:gpt-5.5:high               codex exec -s read-only
   opencode  opencode:opencode-go/kimi-k3.1-pro  opencode run --agent plan (no effort)
+  antigravity antigravity:gemini-4-neon-high  agy --mode plan -p (prompt saved to OUT.prompt.md)
 The prompt comes on stdin: Windows .cmd shims cut arguments at newlines. The reviewer's last message is written to
 --out, which is deleted first so a failed run never leaves the last run's verdicts behind. Exit 1 if it is empty.
 The reviewer can't start processes or write files: put the brief, batch and terms in the prompt.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
 
-AGENTS = ("claude", "codex", "opencode")
+AGENTS = ("claude", "codex", "opencode", "antigravity")
 
 
 def command(spec: str, out: Path, images: list) -> list:
@@ -35,6 +37,9 @@ def command(spec: str, out: Path, images: list) -> list:
     if agent == "opencode":
         return (["opencode", "run", "--agent", "plan", "--format", "json"] + (["-m", model] if model else [])
                 + [a for i in images for a in ("-f", i)])
+    if agent == "antigravity":
+        return (["agy", "--mode", "plan"] + (["--model", model] if model else [])
+                + (["--effort", effort] if effort else []))
     raise SystemExit(f"bad spec {spec!r}: want agent[:model[:effort]], agent one of {', '.join(AGENTS)}")
 
 
@@ -61,13 +66,29 @@ def main():
     a = ap.parse_args()
     cmd = command(a.spec, a.out, a.image)
     prompt = sys.stdin.buffer.read().decode("utf-8")
-    if a.image and cmd[0] == "claude":  # claude -p has no image flag; its Read tool opens them
+    if a.image and cmd[0] in ("claude", "agy"):  # the reviewer opens these with its file reader
         prompt += "\n\nImages to read:\n" + "\n".join(a.image)
     exe = shutil.which(cmd[0]) or sys.exit(f"{cmd[0]} not on PATH")
     a.out.unlink(missing_ok=True)
+    env = None
+    if cmd[0] == "agy":
+        # Orca's local terminal sets a dummy SSH connection. agy then skips the
+        # native keyring. Preserve real SSH sessions and the parent environment.
+        if (os.environ.get("TERM_PROGRAM") == "Orca"
+                and os.environ.get("SSH_CONNECTION") == "127.0.0.1 0 127.0.0.1 0"):
+            env = os.environ.copy()
+            del env["SSH_CONNECTION"]
+        # agy -p takes an argument. Full review batches exceed Windows' command-line limit.
+        pfile = a.out.resolve().with_name(a.out.name + ".prompt.md")
+        pfile.write_text(prompt, encoding="utf-8")
+        cmd.append(f'-p=Read the entire review brief and inputs in "{pfile.as_posix()}" in parts if needed. '
+                   'Follow the brief. Use only file-reading tools. Do not edit files or run commands. '
+                   'Return only the requested report.')
+        prompt = ""
     for _ in range(3):  # 0xC0000142: failed to start beside many parallel processes (Windows), prints nothing
-        r = subprocess.run([exe, *cmd[1:]], input=prompt.encode("utf-8"), stdout=subprocess.PIPE)
-        if r.returncode != 0xC0000142:
+        r = subprocess.run([exe, *cmd[1:]], input=prompt.encode("utf-8"), stdout=subprocess.PIPE, env=env)
+        # A denied file read can leave agy with a successful exit but no report.
+        if r.returncode != 0xC0000142 and not (cmd[0] == "agy" and not r.returncode and not r.stdout.strip()):
             break
         time.sleep(10)
     if cmd[0] != "codex":
