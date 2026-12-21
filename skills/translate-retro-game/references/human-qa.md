@@ -21,7 +21,7 @@ PS1 and NDS). The emulator pauses when its window loses focus, so the game waits
 python -X utf8 $SKILL/scripts/humanqa.py serve --orca --play-arg=--strings=build/strings.tsv
 ```
 
-Run it as a background task from the repo root. It serves `http://127.0.0.1:8765/` (next free port if taken) and
+Run it as a background task from the repo root. It serves `http://127.0.0.1:8787/` (next free port if taken) and
 opens it as an Orca browser tab split to the right (without `--orca`, give the user the URL). In the tab the user:
 
 - starts a play session on any ROM under `build/` (`.sfc`, `.gba`, `.nds`, a disc's `.cue`; newest first; `--rom`

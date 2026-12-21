@@ -19,7 +19,7 @@
                                                       lines breaking a glossary Phrasing rule (exit 1)
     python -X utf8 humanqa.py rule N "RULE" [--avoid PHRASE --prefer PHRASE] | --none
                                                       record a note as a rule: glossary.md + docs/decisions.md
-    python -X utf8 humanqa.py serve [--orca] [--strings build/strings.tsv] [--rom BUILD] [--port 8765] [--play-arg=--strings=build/strings.tsv]..
+    python -X utf8 humanqa.py serve [--orca] [--strings build/strings.tsv] [--rom BUILD] [--port 8787] [--play-arg=--strings=build/strings.tsv]..
                                     the Orca tab (humanqa_ui.py): sessions, report feed, before/after, accept or
                                     send back; each user action lands in history (by=user) and watch prints it
 
@@ -1457,7 +1457,7 @@ def main(argv=None):
         x.add_argument("--inbox", default=argparse.SUPPRESS)
     sv = sub.add_parser("serve", help="the Orca tab: report feed, before/after, accept or send back, play sessions")
     sv.add_argument("--rom", help="default build for 'Start session' (default: newest build/*.sfc)")
-    sv.add_argument("--port", type=int, default=8765)
+    sv.add_argument("--port", type=int, default=8787)
     sv.add_argument("--strings", help="strings.tsv for the coverage panel (default: build/strings.tsv)")
     sv.add_argument("--mask", type=lambda v: int(v, 0), default=NOMASK, help="as textcover.py --mask")
     sv.add_argument("--orca", action="store_true", help="open it in an Orca browser tab, split right")

@@ -271,6 +271,11 @@ def open_in_orca(url):
         print(f"Orca tab failed ({e}): open {url} yourself")
 
 
+class Server(ThreadingHTTPServer):
+    # on Windows address reuse lets two servers bind one port, so a second project's tab would share the first's
+    allow_reuse_address = os.name != "nt"
+
+
 def serve(opts):
     inbox = os.path.abspath(opts.inbox)
     os.makedirs(inbox, exist_ok=True)
@@ -280,7 +285,7 @@ def serve(opts):
     server = None
     for port in range(opts.port, opts.port + 10):
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", port), None)
+            server = Server(("127.0.0.1", port), None)
             break
         except OSError:
             continue

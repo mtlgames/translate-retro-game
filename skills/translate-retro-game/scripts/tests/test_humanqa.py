@@ -431,6 +431,18 @@ class Tab(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read()
 
+    def test_second_project_gets_the_next_port(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import humanqa_ui
+        with humanqa_ui.Server(("127.0.0.1", 0), None) as first:
+            port = first.server_address[1]
+            opts = type("O", (), {"rom": None, "port": port, "inbox": self.inbox, "orca": False})()
+            with mock.patch.object(humanqa_ui.Server, "serve_forever"), contextlib.redirect_stdout(io.StringIO()):
+                humanqa_ui.serve(opts)
+            self.assertGreater(opts.port, port)
+
     def test_actions_history_watch_and_guards(self):
         code, page = self.call("/")
         self.assertEqual(code, 200)
