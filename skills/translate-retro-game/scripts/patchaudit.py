@@ -80,12 +80,17 @@ def carried_xdelta(exe, orig, patch, built, tmp):
     return per, out
 
 
+def filler(b):
+    """One byte value fills 7/8 of the block: padding or blank tiles, which a translation's own files hold too."""
+    return max(map(b.count, set(b))) * 8 >= len(b) * 7
+
+
 def verbatim(orig, built, per):
-    """Bytes in wholly carried blocks of the build whose content is a block of the original."""
+    """Bytes in wholly carried blocks of the build whose content is a block of the original, filler aside."""
     bs, off = block_size(built)
-    seen = {hashlib.blake2b(b, digest_size=8).digest() for b in blocks(orig, bs, off) if b.count(b[0]) != len(b)}
-    return [len(b) if n < len(per) and per[n] >= len(b) // 2 and b.count(b[0]) != len(b)
-            and hashlib.blake2b(b, digest_size=8).digest() in seen else 0
+    seen = {hashlib.blake2b(b, digest_size=8).digest() for b in blocks(orig, bs, off)}
+    return [len(b) if n < len(per) and per[n] >= len(b) // 2
+            and hashlib.blake2b(b, digest_size=8).digest() in seen and not filler(b) else 0
             for n, b in enumerate(blocks(built, bs, off))]
 
 

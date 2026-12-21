@@ -268,6 +268,15 @@ class PatchAudit(unittest.TestCase):
             patchaudit.xdelta_decode, patchaudit.CHUNK = decode, chunk
         self.assertEqual(per, [sum(1 for b in built[i:i + 2352] if b) for i in range(0, len(built), 2352)])
 
+    def test_verbatim_skips_filler_blocks_but_not_tiles(self):
+        # doki-doki-majo NDS: 512-byte blocks of 90-99.8% one byte failed the release; two-colour tiles are real art
+        import patchaudit
+        blank = b"\x20" * 461 + b"\x11" * 43 + b"\x0b" * 8
+        tiles = bytes(b"\x00\x11"[b & 1] for b in self.orig[:512])
+        data = self.orig[:512] + blank + tiles
+        (self.tmp / "o.nds").write_bytes(data), (self.tmp / "t.nds").write_bytes(data)
+        self.assertEqual(patchaudit.verbatim(self.tmp / "o.nds", self.tmp / "t.nds", [512] * 3), [512, 0, 512])
+
     @unittest.skipUnless(__import__("shutil").which("xdelta3"), "xdelta3 not on PATH")
     def test_xdelta_reencrypted_move_counts_as_carried(self):
         moved = bytes(b ^ 0x5A for b in self.orig[:0x40000])  # a moved, re-encrypted block: new bytes to xdelta
