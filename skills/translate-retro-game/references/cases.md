@@ -57,7 +57,7 @@ Past failures, indexed by what you see. Scan **Symptom** when a bug resists the 
 | A patch at a known offset hits the wrong sector | Offset was for a 2048-byte "cooked" ISO, image is 2352-byte raw with a pregap | Convert: sector = off / 2048, raw = (sector + pregap) × 2352 + header + off % 2048, header 16 for Mode 1, 24 for Mode 2 Form 1 (PS1); pregap from the CUE INDEX lines |
 | Relocated file corrupts a later movie | The "gap" was another file's extent | Place data only after every extent the directory lists |
 | PSP: game works but stalls when the player accepts "install data" | Install payload removed, install option still reachable | Boot with no save and accept every first-run prompt |
-| NDS: white screen on a flashcart (Acekard 2, AKAIO), boots fine in emulators | Not proven. Restoring the dump's 0x1000 word, padded size and header CRC together fixed it; the word or size is likelier than the CRC, since other releases with a changed CRC ran on hardware. Hand-setting the save type did not help | `ndsrom.save` (keeps all three); compare them with the dump before release (`platform-nds.md` §Real hardware) |
+| NDS: white screen on a flashcart (Acekard 2, AKAIO), boots fine in emulators | The 0x1000 word, the trimmed size or a mix; which is unproven. Restoring both and the header CRC fixed it; a changed CRC alone ran fine on the same reporter's DS. Hand-setting the save type did not help | `ndsrom.save` (keeps all three); compare them with the dump before release (`platform-nds.md` §Real hardware) |
 | PS1: a hook in code reloaded at runtime acts half-patched | Trampoline spans two I-cache lines, one stale | Keep the trampoline in one cache line; run the hook body through the uncached KSEG1 alias (`0xA0…`) |
 
 ## Process
