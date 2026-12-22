@@ -7,9 +7,9 @@ byte-exact against a retail dump; save() undoes it:
   - it zero-pads the last file to 0x20 and rounds header 0x80 (used size) up, where a retail ROM with no
     signature (0xFF there) ends at the last file's unaligned end. Header 0x80 must still follow an edit (trimmers
     cut at 0x80), so it is recomputed, not copied;
-  - the header CRC (0x15E) stays the dump's: flashcart menus (Acekard/AKAIO savelist.bin, per-game fixes) key
-    games by title + game code + header CRC, and a patched header with a new CRC white-screened on an Acekard 2
-    while emulators booted it. Two reserved zero bytes (0xBE) are solved so the CRC still checks.
+  - the header CRC (0x15E) stays the dump's: nds-bootstrap (anti-piracy fixes) and flashcart menus (AKAIO
+    savelist.bin) look games up by game code + header CRC. Two reserved zero bytes (0xBE) are solved so the CRC
+    still checks.
 """
 import struct
 import sys
