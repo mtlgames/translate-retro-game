@@ -104,6 +104,7 @@ When the user wants to play a build (SNES, GBA, NDS, PS1) and point at problems,
 | `prune_runs.py` | Before each tour: delete past rounds' frames and states, keep their logs |
 | `boxes.py` | Width gate by text group (`references/pipeline.md` §Width gate); `--widest N` for stress picks |
 | `inkbox.py`, `rectcover.py` | Off-centre ink in a box; original text past a clear rect, pixels changed outside it (`--new`) |
+| `boxcmp.py` | Re-reviews only: dialogue frames vs the translation, glyph by glyph; the rest still needs images (`emulator-qa.md` §Visual QA) |
 | `vramtext.py` | SNES tilemap text check: drawn columns vs expected characters |
 | `dictpick.py` | Text too long in bytes: pick dictionary entries for a `<dict><n>` engine code, `check` round-trip and saving (`platform-snes.md` §Engine patching) |
 | `textcover.py` | Strings no warp or tour reached (`emulator-qa.md` §Text coverage) |
