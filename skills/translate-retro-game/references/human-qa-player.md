@@ -15,7 +15,7 @@ DeSmuME: a Lua window; PS1: a "Human QA" panel). **Leave it open**: closing it s
 
 ## 2. Report a problem
 
-1. Press **Insert** when you see it (keep the problem on screen if you can).
+1. Press **Page Down** when you see it (keep the problem on screen if you can).
 2. A note window shows the frame you captured and the game pauses. Type what's wrong, e.g. "name cut off",
    "sounds too formal", "still Japanese", "game froze after this".
    - Or click **Speak** (or press **F2**) and say it; stop talking for 2 seconds to end. Fix any misheard words.

@@ -1,4 +1,5 @@
 """humanqa.py: report staging, string lookup, status; with MESEN set, the live Lua capture on a tiny LoROM."""
+import configparser
 import json
 import os
 from pathlib import Path
@@ -364,6 +365,21 @@ class Platforms(unittest.TestCase):
                 self.assertEqual(marks, sorted(marks), backend)
 
 
+class ReportKey(unittest.TestCase):
+    def swap_key(self, hotkey, ini=""):
+        cp = configparser.RawConfigParser(strict=False)
+        cp.optionxform = str
+        cp.read_string(ini)
+        humanqa.free_desmume_key(cp, hotkey)
+        return cp.get("Hotkeys", "LCDsSwap", fallback=None)
+
+    def test_page_down_no_longer_swaps_desmume_screens(self):
+        self.assertEqual(self.swap_key("PageDown"), "0")
+        self.assertEqual(self.swap_key("Page Down", "[Hotkeys]\nLCDsSwap=34\n"), "0")
+        self.assertEqual(self.swap_key("PageDown", "[Hotkeys]\nLCDsSwap=112\n"), "112")  # the user's own key stays
+        self.assertIsNone(self.swap_key("Insert"))
+
+
 class AcceptAndCoverage(unittest.TestCase):
     def test_verify_keeps_the_fix_builds_frame_and_coverage_groups_sessions(self):
         import humanqa_ui
@@ -449,7 +465,7 @@ class Tab(unittest.TestCase):
         self.assertIn(b"Human QA", page)
         code, helptext = self.call("/help")
         self.assertEqual(code, 200)
-        self.assertIn(b"Press **Insert**", helptext)
+        self.assertIn(b"Press **Page Down**", helptext)
         code, data = self.call("/api/state")
         self.assertEqual(json.loads(data)["reports"][0]["n"], 1)
         self.assertEqual(self.call("/files/1/shot.png")[0], 200)

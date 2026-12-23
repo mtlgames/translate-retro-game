@@ -1,11 +1,11 @@
 -- Human QA backend for the DeSmuME QA fork (NDS): after desmume_lib.lua and humanqa_core.lua (format there). Needs
 -- the fork's path savestates; ring states are files in RINGDIR (humanqa.py copies the chosen one). The hotkey is
--- a keyboard key as input.get() names it (default "insert"). Touches are recorded as "tX,Y" route steps.
+-- a keyboard key as input.get() names it (default "pagedown"). Touches are recorded as "tX,Y" route steps.
 if not gui.savepng then error("humanqa needs the DeSmuME QA fork (path savestates): fetch_emu.py desmume", 0) end
 local NAMES = { A = "a", B = "b", X = "x", Y = "y", L = "l", R = "r", start = "start", select = "select",
                 up = "up", down = "down", left = "left", right = "right" }
 local ORDER = { "A", "B", "X", "Y", "L", "R", "start", "select", "up", "down", "left", "right" }
-local HOT = (HOTKEY or "insert"):lower()
+local HOT = (HOTKEY or "pagedown"):lower():gsub(" ", "")
 
 -- Before frame n + 1 (L.frame = n): the pad and stylus the player holds for it. emu.py's driver applies a route
 -- step after --state-in two frames later than this sees it (savestate.load runs inside registerafter), hence the

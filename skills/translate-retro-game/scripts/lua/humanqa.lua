@@ -1,11 +1,11 @@
 -- Human QA backend for Mesen (SNES, GBA): after mesen_lib.lua and humanqa_core.lua (format there). States stay in
--- memory (createSavestate); the hotkey is a Mesen key name (default Insert: Mesen binds every F-key).
+-- memory (createSavestate); the hotkey is a Mesen key name (default Page Down: Mesen binds every F-key).
 local GBA = SYSTEM == "gba"
 local ORDER = { "a", "b", "x", "y", "l", "r", "start", "select", "up", "down", "left", "right" }
-local HOT = HOTKEY or "Insert"
+local HOT = (HOTKEY or "PageDown"):gsub("^Page(%u)", "Page %1")  -- Mesen: "Page Down"
 -- --testRunner has no keyboard (every key name is "invalid"): only REPORT_AT fires there
 if not pcall(emu.isKeyPressed, HOT) then
-  if LIVE then error("HOTKEY " .. HOT .. " is not a Mesen key name (try Insert, Home, Pause, Scroll Lock)") end
+  if LIVE then error("HOTKEY " .. HOT .. " is not a Mesen key name (try Page Down, Insert, Home, Pause, Scroll Lock)") end
   HOT = nil
 end
 

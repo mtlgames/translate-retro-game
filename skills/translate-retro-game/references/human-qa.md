@@ -1,14 +1,14 @@
 # Human QA: the user plays, presses a key on each problem, you fix it
 
 `scripts/humanqa.py` (`--help` for every flag) opens the build in the emulator's own window with a capture script
-running. Each press of **Insert** (emulators bind most F-keys) files a report the user can annotate in one line; you
+running. Each press of **Page Down** (emulators bind most F-keys) files a report the user can annotate in one line; you
 pick it up, fix it, and show a before/after without the user replaying anything.
 
 | System | Emulator (project `tools/`, as emu.py finds it) | Report trigger | Save in the report |
 |---|---|---|---|
-| SNES, GBA | MesenCE / Mesen2 (GBA: `Firmware/gba_bios.bin`) | Insert | `sram.srm` / `save.sav` |
-| PS1 | PCSX-Redux | Insert, or **Report issue** in its small "Human QA" window | `card.mcd` (the session's card) |
-| NDS | DeSmuME QA fork (`fetch_emu.py desmume`; stock DeSmuME has no path states) | Insert | `save.dsv` |
+| SNES, GBA | MesenCE / Mesen2 (GBA: `Firmware/gba_bios.bin`) | Page Down | `sram.srm` / `save.sav` |
+| PS1 | PCSX-Redux | Page Down, or **Report issue** in its small "Human QA" window | `card.mcd` (the session's card) |
+| NDS | DeSmuME QA fork (`fetch_emu.py desmume`; stock DeSmuME has no path states) | Page Down | `save.dsv` |
 
 PSP is out: PPSSPP has no Lua. One capture core (`lua/humanqa_core.lua`) runs on every system, with one backend per
 emulator (`humanqa.lua` Mesen, `humanqa_pcsx.lua`, `humanqa_desmume.lua`). Replay is exact on all four systems (rewind
@@ -64,9 +64,9 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
   globals with `--var` (`--var "RANGES='...'"`). Any `TEXT <hex>` line it logs counts, or it can call `L.text(key)`.
   A hook that logs raw events that a project tool maps to string ids needs `--text-convert` too (§Hooks with a converter).
 - Run it as a background task: it prints `REPORT NNN ...` per report and exits when the user closes the emulator.
-- Tell the user: play normally, press Insert on anything wrong (PS1: or click **Report issue**), type a line, Enter
+- Tell the user: play normally, press Page Down on anything wrong (PS1: or click **Report issue**), type a line, Enter
   (Esc = no note, Discard = pressed by accident). Keep the script window open (Mesen's and DeSmuME's Lua windows):
-  closing it stops capture. `--hotkey` changes the key.
+  closing it stops capture. `--hotkey` changes the key. DeSmuME's own Page Down (swap screens) is unbound for the session.
 - Voice notes (Windows): **Speak** (or F2) in the note window listens on the default microphone until a 2-second
   pause, with Windows' built-in offline recognizer (no install, nothing leaves the machine), and puts the text in
   the note to correct before Enter. Expect a wrong word or two: names and game terms come out as common words.

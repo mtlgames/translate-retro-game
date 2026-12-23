@@ -4,7 +4,7 @@
                                        [--hook F.lua].. [--var NAME=LUA].. [--text-convert FILE.py:FUNC|CMD]
                                        [--script-dir script]
                                        [--inbox work/qa/human] [--sav SAVE] [--state STATE | --report N]
-                                       [--hotkey Insert] [--no-prompt] [--emu EXE]
+                                       [--hotkey PageDown] [--no-prompt] [--emu EXE]
     python -X utf8 humanqa.py watch [--all]            one line per new report, for the agent (run under Monitor)
     python -X utf8 humanqa.py fix-when [live|after]    after: watch holds reports while the user plays, lists them
                                                       ("SESSION ENDED: N") when the session ends (the tab sets it too)
@@ -25,7 +25,7 @@
 
 play: opens the emulator's window with lua/humanqa_core.lua and its backend running: SNES/GBA in MesenCE or Mesen2
 (lua/humanqa.lua), PS1 in PCSX-Redux (humanqa_pcsx.lua; also a "Report issue" button), NDS in the DeSmuME QA fork
-(humanqa_desmume.lua). PSP: PPSSPP has no Lua. On HOTKEY (default Insert: emulators bind most F-keys) a small
+(humanqa_desmume.lua). PSP: PPSSPP has no Lua. On HOTKEY (default PageDown: emulators bind most F-keys) a small
 window shows the captured frame and asks what is wrong (typed, or Speak/F2 on Windows: offline dictation); Enter
 files it, Esc files it with no note, Discard drops it.
 Each report lands in INBOX/NNN/:
@@ -833,6 +833,16 @@ def launch_pcsx(a, rom, g, rundir):
     return p, card, None, card
 
 
+def free_desmume_key(cp, hotkey):
+    """DeSmuME swaps the screens on Page Down (its default): unbind that in the session's ini when we report with it."""
+    if hotkey.replace(" ", "").lower() != "pagedown":
+        return
+    if not cp.has_section("Hotkeys"):
+        cp.add_section("Hotkeys")
+    if cp.get("Hotkeys", "LCDsSwap", fallback="34").strip() == "34":  # VK_NEXT
+        cp.set("Hotkeys", "LCDsSwap", "0")
+
+
 def launch_desmume(a, rom, g, rundir):
     """NDS, DeSmuME QA fork in its window: own ini (a copy of the exe's, so the user's keys) with the battery folder
     in the run dir; ring states on disk (path savestates)."""
@@ -856,6 +866,7 @@ def launch_desmume(a, rom, g, rundir):
         if not cp.has_section(sec):
             cp.add_section(sec)
         cp.set(sec, key, val)
+    free_desmume_key(cp, a.hotkey)
     with open(ini, "w", encoding=enc) as f:
         cp.write(f, space_around_delimiters=False)
     dsv = os.path.join(battery, os.path.splitext(os.path.basename(rom))[0] + ".dsv")
@@ -932,7 +943,7 @@ def cmd_play(a):
            "root": os.getcwd()}
     if a.text_convert and not a.hook:
         print("note: --text-convert maps what a --hook logs; without one there are no raw events", file=sys.stderr)
-    how = {"psx": "click Report in the Human QA window (or press Insert)"}.get(system, f"press {a.hotkey}")
+    how = {"psx": f"click Report in the Human QA window (or press {a.hotkey})"}.get(system, f"press {a.hotkey}")
     print(f"playing {os.path.basename(rom)} ({system}): {how} in the game to report. Reports: {inbox}", flush=True)
     time.sleep(1.5)  # script windows open after the game window and take focus; raise the game after them
     if not bring_to_front(p.pid) and os.name == "nt":
@@ -1425,8 +1436,8 @@ def main(argv=None):
     p.add_argument("--sav", help="battery save to start from (a copy is used)")
     p.add_argument("--state", help="savestate to start from (.mss Mesen, .sstate PCSX-Redux, .dst DeSmuME fork)")
     p.add_argument("--report", type=int, help="start from report N's rewind state (check a fix in place)")
-    p.add_argument("--hotkey", default="Insert", help="report key (default Insert): a Mesen key name; DeSmuME's input.get "
-                   "name; PCSX: Insert, Home, Pause, F1-F12 or an SDL scancode. Emulators bind most F-keys")
+    p.add_argument("--hotkey", default="PageDown", help="report key (default PageDown): a Mesen key name; DeSmuME's input.get "
+                   "name; PCSX: PageDown, Insert, Home, Pause, F1-F12 or an SDL scancode. Emulators bind most F-keys")
     p.add_argument("--no-prompt", action="store_true", help="file reports without asking for a note")
     p.add_argument("--emu")
     p.add_argument("--inbox", default=argparse.SUPPRESS)
