@@ -59,24 +59,6 @@ class BoxCmp(unittest.TestCase):
             _, problems = b.check([("0", frame())], [("1", text)], FONT, AT, PITCH, AREA, keep_off=[OFF])
             self.assertIn(why, problems[0])
 
-    def test_art_in_the_box(self):
-        clean, art, soft = frame("ab c"), frame("ab c"), frame("ab c")
-        art[10, 30] = (90, 60, 120)  # a portrait behind the plate: not ink, not the box's colour
-        soft[4, 5] = 140  # a blended pixel of the "a"
-        font = {**FONT, "a": b.glyph(4, "#?#/#.#/###/#.#/#.#")}
-        for f, state in ((clean, "ok"), (art, "MISMATCH"), (soft, "ok")):
-            out, _ = b.check([("0", f)], [("1", "ab c")], font, AT, PITCH, AREA, keep_off=[OFF], paper=(30, 30, 30))
-            self.assertEqual(out[0][1], state)
-        empty = frame()
-        empty[10, 30] = (90, 60, 120)
-        out, _ = b.check([("0", empty)], [("1", "ab c")], font, AT, PITCH, AREA, keep_off=[OFF], paper=(30, 30, 30))
-        self.assertEqual(out[0][1], "MISMATCH")
-
-    def test_window_shapes(self):
-        left = frame("ab c")
-        left[2:6, 46] = (0, 200, 255)  # a piece of an older plate, outside the text area
-        self.assertEqual(b.shapes([("0", frame("ab")), ("1", left), ("2", frame("cab"))], (0, 200, 255)), [["0", "2"], ["1"]])
-
 
 if __name__ == "__main__":
     unittest.main()

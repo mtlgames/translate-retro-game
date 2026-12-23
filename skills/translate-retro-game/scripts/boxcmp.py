@@ -1,8 +1,8 @@
 """Compare dialogue frames of one scene with the lines the script says it shows, glyph by glyph, with no AI.
+For re-reviews only, after one full image round of the game (emulator-qa.md, Visual QA).
 
     python -X utf8 boxcmp.py FRAMES_DIR LINES.tsv FONT.tsv --at 65,196 --pitch 17 --area 60,190,350,60
-                             [--ink 255,255,255] [--tol 40] [--keep-off x,y,w,h ...] [--paper R,G,B]
-                             [--edge R,G,B] [--out FRAMES.tsv]
+                             [--ink 255,255,255] [--tol 40] [--keep-off x,y,w,h ...] [--out FRAMES.tsv]
 
 LINES.tsv  "id<TAB>text" in play order, breaks as the two characters \\n: written from the reviewed translation, never
            read back from the ROM or the build, or a wrong table and a stale string pass.
@@ -12,17 +12,13 @@ FONT.tsv   "char<TAB>advance<TAB>rows", from the font's source (TTF/BDF/PNG) by 
            narrower fails good frames: run it on frames known good, then on a line with one letter swapped.
 --at       native pixel where the first glyph's cell starts; --area = where text may be drawn, inside the ornaments.
 --keep-off a rect with the game's own art (page-advance icon, name tag): not compared, and no line may reach it.
-           Measure both on original frames.
---paper    the box's one background colour: a pixel in --area that is neither ink nor paper is a MISMATCH (a portrait
-           showing through a widened name plate). Not for see-through, shaded or highlighted boxes.
---edge     the window frame's colour: prints every different frame shape with one frame to look at. Finds the pieces of
-           an earlier, wider plate that stay on screen, which lie outside --area. Not for frames with that colour in the art.
+           Measure all three on original frames, never on the English ones: that makes a misplaced text the expected result.
 
 Frame states: ok ID (every glyph, nothing extra), typing ID (a correct start of the line), blank (no ink in the area),
 MISMATCH. Problems: MISMATCH frames; CUT OFF (a line starts typing and is gone before it is complete); OVERFLOW; lines
 NOT SHOWN, which stay open until another scene shows them ok. Exit 1 on any problem: that is what visual QA looks at.
 ok proves the drawing of that text area only. A typo, a wrong line in LINES.tsv or a weak break passes, and so does a
-defect in the font itself: review the lines as text and the font as a sheet, and look at everything outside --area.
+defect in the font or its letter spacing: review the lines as text and the font as a sheet, and look at everything outside --area.
 """
 import argparse
 import os
@@ -97,19 +93,7 @@ def compare(is_ink, in_area_ink, line):
     return "ok" if n is None else None if share[n + 1:].any() else "typing"
 
 
-def near(a, colour, tol):
-    return (np.abs(a.astype(int) - colour) <= tol).all(axis=2)
-
-
-def shapes(frames, edge):
-    """Frames grouped by where the window frame's colour is: [[name, ...]], most common first."""
-    groups = {}
-    for name, a in frames:
-        groups.setdefault(near(a, edge, 0).tobytes(), []).append(name)
-    return sorted(groups.values(), key=len, reverse=True)
-
-
-def check(frames, lines, font, at, pitch, area, ink=(255, 255, 255), tol=40, keep_off=(), paper=None):
+def check(frames, lines, font, at, pitch, area, ink=(255, 255, 255), tol=40, keep_off=()):
     """frames: [(name, HxWx3 array)]. -> [(name, state, id)], [problem]"""
     if not frames:
         return [], ["no frames"]
@@ -126,18 +110,17 @@ def check(frames, lines, font, at, pitch, area, ink=(255, 255, 255), tol=40, kee
     order = {id_: i for i, (id_, _) in enumerate(lines)}
     last, typed = -1, None
     for name, a in frames:
-        is_ink = near(a, ink, tol).ravel()
+        is_ink = (np.abs(a.astype(int) - ink) <= tol).all(axis=2).ravel()
         n = is_ink[in_area.ravel()].sum()
-        stray = None if paper is None else np.flatnonzero(in_area.ravel() & ~is_ink & ~near(a, paper, 0).ravel())
         found = {}
         for id_ in laid if n else ():
             s = compare(is_ink, n, laid[id_])
-            if s and (stray is None or np.isin(stray, laid[id_][3]).all()):  # a glyph's blended pixels are no stray art
+            if s:
                 found.setdefault(s, []).append(id_)
         if typed and not typed[1] & {i for ids in found.values() for i in ids}:
             problems.append(f"{typed[0]}: CUT OFF: the line it starts is gone before it is complete")
         typed = (name, set(found["typing"])) if "typing" in found and "ok" not in found else None
-        if not n and (stray is None or not stray.size):
+        if not n:
             out.append((name, "blank", ""))
             continue
         state = "ok" if "ok" in found else "typing" if "typing" in found else "MISMATCH"
@@ -176,22 +159,17 @@ def main(argv=None):
     ap.add_argument("--ink", type=ints(3), default=(255, 255, 255))
     ap.add_argument("--tol", type=int, default=40)
     ap.add_argument("--keep-off", type=ints(4), action="append", default=[])
-    ap.add_argument("--paper", type=ints(3))
-    ap.add_argument("--edge", type=ints(3))
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     frames = [(n, np.asarray(Image.open(os.path.join(a.frames, n)).convert("RGB")))
               for n in sorted(os.listdir(a.frames)) if re.fullmatch(r"f\d+\.png", n)]
     with open(a.lines, encoding="utf-8") as f:
         lines = [tuple(row.rstrip("\r\n").split("\t")[:2]) for row in f if row.strip() and not row.startswith("#")]
-    out, problems = check(frames, lines, read_font(a.font), a.at, a.pitch, a.area, a.ink, a.tol, a.keep_off,
-                          a.paper)
+    out, problems = check(frames, lines, read_font(a.font), a.at, a.pitch, a.area, a.ink, a.tol, a.keep_off)
     if a.out:
         with open(a.out, "w", encoding="utf-8", newline="\n") as f:
             f.writelines("\t".join(r) + "\n" for r in out)
     print("\n".join(problems))
-    for names in shapes(frames, a.edge) if a.edge else ():
-        print(f"window shape in {len(names)} frames, look at {names[0]}")
     states = [s for _, s, _ in out]
     print(f"{len(out)} frames: " + ", ".join(f"{states.count(s)} {s}" for s in ("ok", "typing", "blank", "MISMATCH"))
           + f"; {len(problems)} problems")
