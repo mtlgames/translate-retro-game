@@ -21,6 +21,8 @@ import sys
 import time
 
 AGENTS = ("claude", "codex", "opencode", "antigravity")
+# Windows: parallel reviewers at normal priority starved the desktop (slow typing); their children inherit this
+LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
 def command(spec: str, out: Path, images: list) -> list:
@@ -86,7 +88,8 @@ def main():
                    'Return only the requested report.')
         prompt = ""
     for _ in range(3):  # 0xC0000142: failed to start beside many parallel processes (Windows), prints nothing
-        r = subprocess.run([exe, *cmd[1:]], input=prompt.encode("utf-8"), stdout=subprocess.PIPE, env=env)
+        r = subprocess.run([exe, *cmd[1:]], input=prompt.encode("utf-8"), stdout=subprocess.PIPE, env=env,
+                           creationflags=LOW_PRIORITY)
         # A denied file read can leave agy with a successful exit but no report.
         if r.returncode != 0xC0000142 and not (cmd[0] == "agy" and not r.returncode and not r.stdout.strip()):
             break

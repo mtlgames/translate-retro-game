@@ -26,6 +26,8 @@ class ReviewAgent(unittest.TestCase):
                  patch("subprocess.run", return_value=result) as run:
                 review_agent.main()
             run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["creationflags"],
+                             getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
             self.assertEqual(out.read_text(encoding="utf-8"), "Approved")
             prompt_file = out.with_name("report.md.prompt.md")
             if prompt_file.exists():
