@@ -143,7 +143,12 @@ def pick(name, os_, arch, version=None):
         bid = pcsx_build(base, version) if version else get(base + "/manifest.json", True)["builds"][0]["id"]
         path = get(f"{base}/manifest-{bid}.json", True)["path"]
         return os.path.basename(path), DISTRIB + path, f"build {bid}"
-    rel = get(GH.replace("latest", "tags/" + version) % repo if version else GH % repo, True)
+    try:
+        rel = get(GH.replace("latest", "tags/" + version) % repo if version else GH % repo, True)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        sys.exit(f"{name}: {repo} has no release {version or 'yet'}: see {page}")
     hits = [a for a in rel["assets"] if re.search(pattern, a["name"])]
     if not hits:
         sys.exit(f"{name} {rel['tag_name']} has no asset matching {pattern} for {os_}/{arch}: see {page}")

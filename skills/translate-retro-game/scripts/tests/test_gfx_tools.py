@@ -261,6 +261,9 @@ class GfxTools(unittest.TestCase):
             for tool, name in want.items():
                 self.assertEqual(fetch_emu.pick(tool, "windows", "x64"), (name, "https://dl/" + name, "v9"))
             self.assertEqual(fetch_emu.pick("mkpsxiso", "linux", "x64")[0], "mkpsxiso-2.30-Linux.zip")
+        gone = fetch_emu.urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        with patch.object(fetch_emu, "get", side_effect=gone), self.assertRaisesRegex(SystemExit, "no release yet"):
+            fetch_emu.pick("pcsx2-headless", "windows", "x64")
         with tempfile.TemporaryDirectory() as d, \
                 patch.object(fetch_emu, "pick", return_value=("x.zip", "https://dl/x.zip", "v9")), \
                 patch.object(fetch_emu, "get", return_value=b""), patch.object(fetch_emu, "unpack"), \
