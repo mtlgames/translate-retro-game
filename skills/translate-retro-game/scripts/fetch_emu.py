@@ -35,6 +35,12 @@ TARGETS = {
                                      ("linux", "x64"): (None, "dev-linux-x64")},
              "github.com/mtlgames/pcsx-redux/releases (QA fork, `agent-qa`, QA-FORK.md; upstream "
              "github.com/grumpycoders/pcsx-redux, no macOS or ARM build)"),
+    "pcsx2-headless": ("mtlgames/pcsx2", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$"},
+                       "github.com/mtlgames/pcsx2/releases (QA fork, `agent-qa`, QA-FORK.md)"),
+    "pcsx2": ("PCSX2/pcsx2", {
+        ("windows", "x64"): r"-windows-x64-Qt\.7z$", ("windows", "arm64"): r"-windows-x64-Qt\.7z$",
+        ("linux", "x64"): r"-linux-appimage-x64-Qt\.AppImage$"},
+              "github.com/PCSX2/pcsx2/releases"),
     "ppsspp": ("hrydgard/ppsspp", {
         ("windows", "x64"): r"-Windows-x64\.zip$", ("windows", "arm64"): r"-Windows-ARM64\.zip$",
         ("linux", "x64"): r"-anylinux-x86_64\.AppImage$", ("linux", "arm64"): r"-anylinux-aarch64\.AppImage$",
@@ -54,6 +60,8 @@ TARGETS = {
                 "github.com/jmacd/xdelta-gpl/releases (Windows build only; Linux/macOS: the package manager's xdelta3)"),
     "mkpsxiso": ("Lameguy64/mkpsxiso", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$",
                                         ("linux", "x64"): r"-Linux\.zip$"}, "github.com/Lameguy64/mkpsxiso/releases"),
+    "mkps2iso": ("N4gtan/mkps2iso", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$",
+                                     ("linux", "x64"): r"-Linux\.zip$"}, "github.com/N4gtan/mkps2iso/releases"),
 }
 
 
@@ -61,7 +69,9 @@ RETROBIOS = "https://raw.githubusercontent.com/Abdess/retrobios/main/bios/"
 # name -> (path in retrobios, destination under --dest, sha1)
 BIOS = {"gba-bios": ("Nintendo/Game%20Boy%20Advance/GBA_bios.rom", "mesen/Firmware/gba_bios.bin",
                      "300c20df6731a33952ded8c436f7f186d25d3492"),
-        "psx-bios": ("Sony/PlayStation/scph5500.bin", "bios/scph5500.bin", "b05def971d8ec59f346f2d9ac21fb742e3eb6917")}
+        "psx-bios": ("Sony/PlayStation/scph5500.bin", "bios/scph5500.bin", "b05def971d8ec59f346f2d9ac21fb742e3eb6917"),
+        "ps2-bios": ("Sony/PlayStation%202/ps2-0230j-20080220.bin", "bios/ps2-0230j-20080220.bin",
+                     "fbd54bfc020af34008b317dcb80b812dd29b3759")}
 
 
 def fetch_bios(name, dest_root, force):

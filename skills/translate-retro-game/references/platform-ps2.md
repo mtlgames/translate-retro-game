@@ -1,0 +1,25 @@
+# PS2 notes
+
+- **Disc formats (two media types — check which your game is):**
+  - **PS2 CD-ROM** (blue-bottom discs, ≤ ~700 MB, raw 2352-byte `MODE2/2352` `.bin/.cue`, e.g. early titles like Black-Matrix II): unpack and rebuild with `dumpsxiso` / `mkpsxiso` (`fetch_emu.py mkpsxiso`, `v2.30+` supports PS2 CD sector submodes via `ps2="true"` / `cdvd_style="true"`). `iso9660.py` refuses raw 2352-byte `.bin` images.
+  - **PS2 DVD-ROM** (DVD-5 up to 4.7 GB, DVD-9 dual-layer up to 8.5 GB, 2048-byte `.iso` with ISO9660 + UDF 1.02): unpack and rebuild with `dumps2iso` / `mkps2iso` (`fetch_emu.py mkps2iso`, `github.com/N4gtan/mkps2iso`). Identity-test a zero-edit rebuild before patching. Real hardware / OPL / UDF-reading games require valid UDF 1.02 descriptors, which `iso9660.py` alone does not update.
+  - **Fixed LBA tables:** Some games index data archives by hardcoded sector LBA in the ELF instead of ISO9660/UDF directory lookups. Keep unchanged files at their original LBAs or grep the ELF for file LBAs before growing archives.
+- **Executable (`SYSTEM.CNF` → `BOOT2 = cdrom0:\SLPS_xxx.xx;1`):**
+  - Plain unencrypted 32-bit little-endian MIPS III / R5900 ELF (usually loaded at `0x00100000` from `p_offset = 0x80`; occasionally packed with `ps2-packer` or a game stub).
+  - **Emotion Engine (EE R5900):** 64-bit GPRs, 32-bit addresses (`0x00000000–0x01FFFFFF` = 32 MB main RAM), 128-bit MMI SIMD, branch delay slots, **no load delay slot** (unlike PS1 R3000A). Flush instruction cache (`FlushCache(0)` / `FlushCache(2)`) if writing code at runtime for real hardware.
+  - **Assembler:** `armips` (`fetch_emu.py armips`) natively supports `.ps2` (R5900 EE + MMI).
+  - **Disassembler:** `disasm.py` auto-detects PS2 EE ELFs (`mips64`, `base = p_vaddr - p_offset`) and xrefs `ptr`, `jal`, and `lui` + `addiu`/`ori`/`ld`/`sd`/`lq`/`sq`/load/store pairs. R5900-exclusive 128-bit MMI instructions decode as data in Capstone; use Ghidra + `ghidra_MIPSR5900` for deep MMI analysis.
+  - **IOP (`*.IRX`):** R3000A I/O processor (2 MB RAM) handling disc, pad, memory card, and sound drivers (`PADMAN.IRX`, `MCMAN.IRX`, `SIO2MAN.IRX`). Text and UI logic almost always live on the EE.
+- **Text, Graphics & Video:**
+  - Text is typically Shift-JIS (`jp_left.py --sjis`) or custom 2-byte tables (`tbl.py`). Check both the ELF and unpacked `.DAT`/container files.
+  - Graphics: Sony **TIM2** (`.tm2`, magic `TIM2`, 4/8/16/24/32bpp; note `CSM1` palette swizzling on 8bpp CLUTs) or raw GS textures inside game containers. `L.dump_ppu` dumps the 4 MB GS VRAM (`<prefix>.vram.bin`).
+  - Video: `.PSS` (MPEG-2 Program Stream, `00 00 01 BA`) or CRI `.SFD` (Sofdec); readable with `ffprobe`/`ffmpeg`.
+- **Emulator & QA (`emu.py` / `play.py`):**
+  - `emu.py` detects PS2 images automatically from `SYSTEM.CNF` (`BOOT2 =`) and drives the **PCSX2 QA fork** (`pcsx2-headless`, `fetch_emu.py pcsx2-headless`), with a real Japanese PS2 BIOS (`fetch_emu.py ps2-bios` → `tools/bios/ps2-0230j-20080220.bin`, `--bios` or env `PS2_BIOS` override).
+  - Runs completely headless (no window, no Qt, no audio, Software GS, unlimited speed), supports native fast routes and embedded **Lua 5.4** (`L.*` + `pcsx2.*`), including EE/IOP exec breakpoints (`L.on_exec`) and memory watchpoints (`L.on_read`/`L.on_write`) directly under the dynarec.
+  - Savestates are standard upstream PCSX2 **`.p2s`** files (~5–6 MB), interchangeable with standalone PCSX2 (`fetch_emu.py pcsx2`) for interactive Qt/GS debugging and human playtesting.
+  - Each run isolates Slot 1 memory card at `DIR/memcard1.ps2` (copied fresh from `--sav`, or a newly formatted 8 MB card). Japanese games typically confirm with **circle** (`--mash-key circle`).
+- **Real hardware, not just PCSX2:**
+  - Everything the patch changes lives inside the rebuilt disc image (ELF, archives, textures). Never ship PNACH cheats or PCSX2 texture packs as part of the release.
+  - QA on clean standalone PCSX2 settings (no cheats, no texture replacements, no unsafe speedhacks) and, where possible, real PS2 hardware (OPL / MechaPwn).
+- **Release:** `xdelta3` against the unmodified `.bin` (CD) or `.iso` (DVD), with base ROM SHA-1/MD5 in the README.

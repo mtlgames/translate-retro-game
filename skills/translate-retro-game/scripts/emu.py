@@ -17,6 +17,9 @@ System from the ROM extension:
   .iso/.cso with /PSP_GAME -> PPSSPPHeadless via psp.py (no window, WebSocket debugger; --state-in/--state-out are
                         PPSSPP .ppst states; --sav is a save folder, each run a fresh memstick unless --memstick DIR;
                         --emu-arg=--appendconfig=F (with the '=') passes PPSSPPHeadless flags through)
+  .cue/.bin/.iso with BOOT2 -> PCSX2 QA fork (pcsx2-headless: no window, no Qt, no audio, Software GS, Lua 5.4 +
+                        JIT exec/read/write hooks, path .p2s states, isolated memcard1.ps2; --bios, env PS2_BIOS or
+                        tools/bios/ps2-*.bin: fetch_emu.py ps2-bios)
   .cue/.bin/.iso/.chd -> PCSX-Redux (-no-ui; SPU muted, 8x speed; --bios, env PSX_BIOS or tools/bios/scph*.bin (fetch_emu.py psx-bios), else OpenBIOS)
 Route: one step per line, "FRAMES BUTTONS" with BUTTONS "-" (none) or "a+start+up"; "#" starts a comment.
 Button names per system and where saves land: the end of --help.
@@ -47,11 +50,13 @@ buttons (route steps, --mash-key, play.py presses; combine with +):
   GBA   a b l r start select up down left right
   NDS   a b x y l r start select up down left right lid, t<x>,<y> = touch the bottom screen (0-255, 0-191)
   PS1   cross circle square triangle l1 r1 l2 r2 start select up down left right
+  PS2   cross circle square triangle l1 r1 l2 r2 l3 r3 start select up down left right (lx/ly/rx/ry=-1..1)
   PSP   cross circle square triangle ltrigger rtrigger start select up down left right (l/r are rejected)
 where the game's own save lands:
   Mesen (SNES/GBA)  always copied to DIR/<rom name>.srm (.sav on GBA); a killed run leaves it in DIR/saves-*/
   DeSmuME           with --sav: DIR/<rom name>.dsv
   PCSX-Redux        DIR/memcard1.mcd, a copy of --sav or else of the card beside the exe (never written)
+  PCSX2 headless    DIR/memcard1.ps2, a copy of --sav or a fresh 8 MB card (original never written)
   PPSSPP            DIR/memstick/PSP/SAVEDATA (fresh each run), or the --memstick DIR you keep
 """
 import argparse, configparser, glob, json, os, re, shutil, struct, subprocess, sys, tempfile, time
@@ -63,9 +68,10 @@ import sheet as sheetmod  # noqa: E402
 SYSTEMS = {".sfc": "snes", ".smc": "snes", ".gba": "gba", ".nds": "nds",
            ".cue": "psx", ".bin": "psx", ".iso": "psx", ".chd": "psx", ".cso": "psp"}
 EXE = {"snes": ("MESEN", "Mesen.exe"), "gba": ("MESEN", "Mesen.exe"), "nds": ("DESMUME", "DeSmuME*.exe"),
-       "psx": ("PCSX_REDUX", "pcsx-redux.exe")}
-LIB = {"snes": "mesen_lib.lua", "nds": "desmume_lib.lua", "psx": "pcsx_lib.lua"}
-MASH_KEY = {"psx": "cross"}
+       "psx": ("PCSX_REDUX", "pcsx-redux.exe"),
+       "ps2": ("PCSX2_HEADLESS", "pcsx2-headless" + (".exe" if os.name == "nt" else ""))}
+LIB = {"snes": "mesen_lib.lua", "nds": "desmume_lib.lua", "psx": "pcsx_lib.lua", "ps2": "pcsx2_lib.lua"}
+MASH_KEY = {"psx": "cross", "ps2": "cross"}
 DS_SLOT_IN, DS_SLOT_OUT = 9, 8
 DLL_INIT_FAILED = 0xC0000142  # Windows: a process failed to start (desktop heap full of parallel runs)
 
@@ -280,6 +286,7 @@ def kill_with_us(pid):
 HEADLESS = "mesen-headless" + (".exe" if os.name == "nt" else "")
 PCSX_QA = b"agent-qa: no audio device"  # -headless help text: only the QA fork of PCSX-Redux has it
 DS_HEADLESS = "desmume-headless.exe"  # QA fork of DeSmuME (Windows)
+PS2_HEADLESS = "pcsx2-headless" + (".exe" if os.name == "nt" else "")  # QA fork of PCSX2
 
 # Windows: emulators run uncapped, so at normal priority parallel runs starved the desktop (slow typing)
 LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -384,6 +391,65 @@ def is_psp(path):
         return b"PSP_GAME" in f.read(64 * 2048)
 
 
+def _cue_bin(path):
+    """First FILE target in a .cue sheet, resolved relative to the .cue directory."""
+    for line in open(path, encoding="utf-8", errors="replace"):
+        s = line.strip()
+        if s.upper().startswith("FILE "):
+            rest = s[5:].strip()
+            target = rest[1:rest.find('"', 1)] if rest.startswith('"') else rest.split()[0]
+            return target if os.path.isabs(target) else os.path.join(os.path.dirname(os.path.abspath(path)), target)
+    return path
+
+
+def is_ps2(path):
+    """A PS2 CD (.cue/.bin Mode2/2352) or DVD (.iso 2048): ISO9660 SYSTEM.CNF contains BOOT2 =."""
+    low = path.lower()
+    if low.endswith(".cue"):
+        path = _cue_bin(path)
+        if not os.path.isfile(path):
+            return False
+    elif not low.endswith((".bin", ".iso")):
+        return False
+    try:
+        with open(path, "rb") as f:
+            # Detect 2048-byte vs 2352-byte Mode2/Form1 sectors via PVD at LBA 16
+            f.seek(16 * 2048)
+            pvd = f.read(2048)
+            if pvd[1:6] == b"CD001":
+                sec_sz, hdr_off = 2048, 0
+            else:
+                f.seek(16 * 2352 + 24)
+                pvd = f.read(2048)
+                if pvd[1:6] != b"CD001":
+                    return False
+                sec_sz, hdr_off = 2352, 24
+            root_lba = struct.unpack_from("<I", pvd, 158)[0]
+            root_sz = struct.unpack_from("<I", pvd, 166)[0]
+            data = bytearray()
+            for i in range((root_sz + 2047) // 2048):
+                f.seek((root_lba + i) * sec_sz + hdr_off)
+                data.extend(f.read(2048))
+            pos = 0
+            while pos < min(len(data), root_sz):
+                rlen = data[pos]
+                if rlen == 0:
+                    pos = ((pos // 2048) + 1) * 2048
+                    continue
+                nlen = data[pos + 32]
+                name = bytes(data[pos + 33:pos + 33 + nlen]).decode("latin1").split(";")[0].upper()
+                if name == "SYSTEM.CNF":
+                    elba = struct.unpack_from("<I", data, pos + 2)[0]
+                    esz = struct.unpack_from("<I", data, pos + 10)[0]
+                    f.seek(elba * sec_sz + hdr_off)
+                    cnf = f.read(min(esz, 2048))
+                    return b"BOOT2" in cnf.upper()
+                pos += rlen
+    except OSError:
+        return False
+    return False
+
+
 def clear_shots(out):
     """A rerun into the same --out kept the old run's later shots, and --sheet showed them (gloria-union-en, PSP)."""
     for old in glob.glob(os.path.join(out, "f[0-9]*.*")) + glob.glob(os.path.join(out, "sheet*.png")) + \
@@ -424,7 +490,7 @@ def run(a):
     ext = os.path.splitext(a.rom)[1].lower()
     if ext in (".iso", ".cso") and is_psp(a.rom):
         return run_psp(a)
-    system = SYSTEMS.get(ext)
+    system = "ps2" if ext in (".cue", ".bin", ".iso") and is_ps2(a.rom) else SYSTEMS.get(ext)
     if not system:
         sys.exit(f"unsupported ROM type {ext}")
     if not (a.route or a.route_str or a.frames):
@@ -435,7 +501,7 @@ def run(a):
     side = HEADLESS if mesen else DS_HEADLESS if system == "nds" else None
     if side and not a.emu and os.path.isfile(os.path.join(os.path.dirname(exe), side)):
         exe = os.path.join(os.path.dirname(exe), side)
-    headless = os.path.basename(exe).lower() in (HEADLESS, DS_HEADLESS)
+    headless = os.path.basename(exe).lower() in (HEADLESS, DS_HEADLESS, PS2_HEADLESS)
     native = headless and not (a.script or a.var)  # --script/--var run the Lua driver library instead
     tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
     if system == "nds" and not headless and os.path.normcase(os.path.realpath(exe)).startswith(tmp):
@@ -472,13 +538,13 @@ def run(a):
          "SYSTEM": system, "DEBUGGER": a.debugger, "MASH_HOLD": getattr(a, "mash_hold", 6)}
     if mesen:  # Mesen starts in OUT/_mesen; mesen_lib resolves relative paths ("../debug/x") from the real Mesen folder
         g["MESEN_HOME"] = os.path.dirname(os.path.abspath(exe)).replace("\\", "/") + "/"
-    if system == "psx":  # LuaJIT inside PCSX-Redux: pass the route inline rather than relying on io
+    if system in ("psx", "ps2"):  # pass the route inline
         g["ROUTE_STEPS"] = route and read_route(route)
     else:
         g["ROUTE"] = route
     if mesen and a.state_in and not headless:  # mesen-headless loads it itself, between frames (--state-in)
         g["STATE_IN"] = mesen_state(exe, os.path.abspath(a.state_in), out)
-    if system == "psx" or dsfork:
+    if system in ("psx", "ps2") or dsfork:
         g["STATE_IN"] = a.state_in and os.path.abspath(a.state_in)
     if system == "nds" and not dsfork:  # stock DeSmuME saves/loads numbered slots only: <out>/<rom name>.ds<N>
         if a.state_in:
@@ -518,21 +584,39 @@ def run(a):
     restore = []  # (path, old bytes or None): files outside --out that this run changes
     cwd = None
     sav = None
-    if mesen or headless:  # a fresh battery folder per run: a save left by an earlier run changed the game's boot
+    if (mesen or headless) and system != "ps2":  # a fresh battery folder per run: a save left by an earlier run changed the game's boot
         exe, saves = (exe, tempfile.mkdtemp(prefix="saves-", dir=out)) if headless else mesen_run(exe, out)
         sav = os.path.join(saves, stem + {"gba": ".sav", "nds": ".dsv"}.get(system, ".srm"))
     if a.sav:  # fresh copy per run: the game writes to the copy, never to the user's file
-        dest = {"gba": os.path.join(out, stem + ".sav"), "nds": os.path.join(out, stem + ".dsv"),
-                "psx": os.path.join(out, "memcard1.mcd")}.get(system)
-        if mesen or headless:
-            dest = sav
-        shutil.copy(a.sav, dest)
-        sav = dest
+        if system == "ps2":
+            sav = os.path.abspath(a.sav)  # pcsx2-headless copies --memcard into OUT/memcard1.ps2
+        else:
+            dest = {"gba": os.path.join(out, stem + ".sav"), "nds": os.path.join(out, stem + ".dsv"),
+                    "psx": os.path.join(out, "memcard1.mcd")}.get(system)
+            if mesen or headless:
+                dest = sav
+            shutil.copy(a.sav, dest)
+            sav = dest
     portable = os.path.join(os.path.dirname(exe), "memcard1.mcd")
     if system == "psx" and not sav and os.path.isfile(portable):  # guardian: parallel runs raced on the shared card
         sav = os.path.join(out, "memcard1.mcd")
         shutil.copy(portable, sav)
-    if headless:  # native: the same run as the Lua driver library's, in the host
+    if system == "ps2":
+        bios = (a.bios or os.environ.get("PS2_BIOS")
+                or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "ps2-*.bin")))), None)
+                or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "scph*000*.bin")))), None))
+        if not bios:
+            sys.exit("PS2 BIOS not found: run scripts/fetch_emu.py ps2-bios, or pass --bios / env PS2_BIOS")
+        opts = {"route": route, "frames": a.frames, "shot-every": a.shot_every, "shots": a.shots,
+                "state-in": a.state_in and os.path.abspath(a.state_in), "state-out": g.get("STATE_OUT"),
+                "state-every": a.state_every, "mash": a.mash, "mash-hold": g["MASH_HOLD"],
+                "mash-key": g["MASH_KEY"]} if native else {"lua": lua}
+        if sav:
+            opts["memcard"] = sav
+        cmd = [exe, rom, "--out", out, "--bios", os.path.abspath(bios), "--timeout", str(a.timeout)]
+        cmd += [x for k, v in opts.items() if v for x in (f"--{k}", str(v))]
+        cwd = os.path.dirname(exe)
+    elif headless:  # native: the same run as the Lua driver library's, in the host
         opts = {"route": route, "frames": a.frames, "shot-every": a.shot_every, "shots": a.shots,
                 "state-out": g.get("STATE_OUT"), "state-every": a.state_every, "mash": a.mash, "mash-hold": g["MASH_HOLD"],
                 "mash-key": g["MASH_KEY"]} if native else {"lua": lua}
@@ -600,7 +684,7 @@ def run(a):
             time.sleep(10)
     finally:
         slot.close()
-        if mesen or headless:
+        if (mesen or headless) and system != "ps2":
             mesen_cleanup(exe, sav, out, runtime=not headless)
         if restore:
             time.sleep(0.5)

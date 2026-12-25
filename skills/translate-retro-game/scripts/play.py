@@ -37,7 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import emu, sheet  # noqa: E402
 
-STATE_EXT = {"snes": "mss", "gba": "mss", "nds": "dst", "psx": "sstate", "psp": "ppst"}
+STATE_EXT = {"snes": "mss", "gba": "mss", "nds": "dst", "psx": "sstate", "ps2": "p2s", "psp": "ppst"}
 
 
 def touch(btn):
@@ -53,7 +53,11 @@ def touch(btn):
 
 def state_ext(rom):
     ext = os.path.splitext(rom)[1].lower()
-    return STATE_EXT["psp" if ext == ".cso" or (ext == ".iso" and emu.is_psp(rom)) else emu.SYSTEMS[ext]]
+    if ext == ".cso" or (ext == ".iso" and emu.is_psp(rom)):
+        return STATE_EXT["psp"]
+    if ext in (".cue", ".bin", ".iso") and emu.is_ps2(rom):
+        return STATE_EXT["ps2"]
+    return STATE_EXT[emu.SYSTEMS[ext]]
 
 
 def route(presses, gap, wait):
@@ -171,10 +175,12 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     cmd = [sys.executable, "-X", "utf8", os.path.join(HERE, "emu.py"), rom, "--out", out, "--route-str", r,
            "--state-out", os.path.join(sess, f"{new:04d}.{ext}")]
-    card = os.path.join(sess, "card.mcd")
-    if new == 0 and a.sav and ext == "sstate":
+    card_name = "card.ps2" if ext == "p2s" else "card.mcd"
+    out_card = "memcard1.ps2" if ext == "p2s" else "memcard1.mcd"
+    card = os.path.join(sess, card_name)
+    if new == 0 and a.sav and ext in ("sstate", "p2s"):
         shutil.copy(a.sav, card)
-    if ext == "sstate" and os.path.exists(card):  # PS1: states don't hold the memory card; boot every step with it
+    if ext in ("sstate", "p2s") and os.path.exists(card):  # PS1/PS2: states don't hold the memory card; boot every step with it
         cmd += ["--sav", card]
     elif new == 0 and a.sav:
         cmd += ["--sav", a.sav]
@@ -193,8 +199,8 @@ def main():
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode:
         sys.exit(res.stdout + res.stderr + f"\nemu.py exit {res.returncode}; session unchanged")
-    if os.path.exists(os.path.join(out, "memcard1.mcd")):  # the step's in-game saves carry on to the next step
-        shutil.copy(os.path.join(out, "memcard1.mcd"), card)
+    if os.path.exists(os.path.join(out, out_card)):  # the step's in-game saves carry on to the next step
+        shutil.copy(os.path.join(out, out_card), card)
 
     img = sheet.read_png(os.path.join(out, "final.png"))
     png = os.path.join(sess, f"{new:04d}.png")

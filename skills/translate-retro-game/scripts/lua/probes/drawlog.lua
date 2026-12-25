@@ -15,13 +15,15 @@
 --   continues at $A0:hilo, F2 lo hi bk at bk:hilo. Without it a build that moved its English logs only the stub.
 -- Logs "TEXT <address> f<frame> <hex bytes before EOS, at most MAX>", once per distinct (address, bytes).
 local pc = assert(DRAW_PC, "set --var DRAW_PC=0x...")
-local psx = SYSTEM == "psx"
-local spec, eos, max = PTR or (psx and "a0" or "dbr:x"), EOS or 0, MAX or 64
+local psx, ps2 = SYSTEM == "psx", SYSTEM == "ps2"
+local spec, eos, max = PTR or ((psx or ps2) and "a0" or "dbr:x"), EOS or 0, MAX or 64
 -- arithmetic, not << and |: LuaJIT (PCSX-Redux) has no bit operators and would not even parse this file
 local read, width
 if psx then
   local ram = PCSX.getMemPtr()
   read, width = function(a) return ram[a % 0x200000] end, 4
+elseif ps2 then
+  read, width = function(a) return pcsx2.read8(a) end, 4
 else
   local mem = SYSTEM == "gba" and emu.memType.gbaMemory or emu.memType.snesMemory
   read, width = function(a) return emu.read(a, mem) end, SYSTEM == "gba" and 4 or 3
@@ -36,6 +38,7 @@ local function pointer()
     return p
   end
   if psx then return PCSX.getRegisters().GPR.n[spec] % 2^32 end
+  if ps2 then return pcsx2.get_reg(spec) % 2^32 end
   local s = emu.getState()
   for key in spec:gmatch("[^:]+") do
     local ram = key:match("^@(%x+)$")  -- @0F07: a 16-bit word in RAM (bank 7E), e.g. a pointer the routine reads later
@@ -77,4 +80,4 @@ local function hook()
   logged[key] = true
   L.log(string.format("TEXT %X f%d %s", start, L.frame, bytes))
 end
-if psx then L.on_exec(pc, hook) else L.on_exec(pc, pc, hook) end
+if psx or ps2 then L.on_exec(pc, hook) else L.on_exec(pc, pc, hook) end

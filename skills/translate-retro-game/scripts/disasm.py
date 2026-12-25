@@ -26,7 +26,8 @@ except ImportError:
 
 MODES = {"arm": (capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM),
          "thumb": (capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB),
-         "mips": (capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS32 + capstone.CS_MODE_LITTLE_ENDIAN)}
+         "mips": (capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS32 + capstone.CS_MODE_LITTLE_ENDIAN),
+         "mips64": (capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS64 + capstone.CS_MODE_LITTLE_ENDIAN)}
 
 
 def load(path, base=None, arch=None):
@@ -35,9 +36,21 @@ def load(path, base=None, arch=None):
         return data, base if base is not None else struct.unpack_from("<I", data, 0x18)[0] - 0x800, arch or "mips"
     if path.lower().endswith(".gba"):
         return data, 0x08000000 if base is None else base, arch or "thumb"
-    # a raw file: only a PS1 base (KSEG0) is unambiguous; GBA ROM and PSP RAM share 0x08xxxxxx. A MIPS ELF (a
-    # decrypted PSP EBOOT) says so in e_machine
-    mips = (base or 0) >= 0x80000000 or data[:4] == b"\x7fELF" and data[18:20] == b"\x08\x00"
+    # PS2 EE ELF (32-bit LE MIPS III/R5900): auto-compute base from first PT_LOAD (p_vaddr - p_offset)
+    if data[:4] == b"\x7fELF" and data[4] == 1 and data[18:20] == b"\x08\x00":
+        e_phoff, _, e_flags = struct.unpack_from("<III", data, 28)
+        e_phentsize, e_phnum = struct.unpack_from("<HH", data, 42)
+        elf_base = base
+        if elf_base is None:
+            for i in range(e_phnum):
+                p_type, p_off, p_vaddr = struct.unpack_from("<III", data, e_phoff + i * e_phentsize)
+                if p_type == 1:
+                    elf_base = p_vaddr - p_off
+                    break
+        is_ps2_ee = (e_flags & 0xF0000000) == 0x20000000  # EF_MIPS_ARCH_3 (R5900)
+        return data, elf_base or 0, arch or ("mips64" if is_ps2_ee else "mips")
+    # a raw file: only a PS1 base (KSEG0) is unambiguous; GBA ROM and PSP RAM share 0x08xxxxxx.
+    mips = (base or 0) >= 0x80000000
     return data, base or 0, arch or ("mips" if mips else "arm")
 
 
@@ -54,7 +67,7 @@ def dis(data, base, arch, addr, count):
     for ins in md.disasm(data[off:off + count * width * 2], base + off):
         note = ""
         m = re.search(r"\[pc(?:, #(-?0x[0-9a-f]+|-?\d+))?\]", ins.op_str)
-        if arch != "mips" and ins.mnemonic.startswith("ldr") and m:
+        if arch not in ("mips", "mips64") and ins.mnemonic.startswith("ldr") and m:
             pc = (ins.address + 4) & ~3 if arch == "thumb" else ins.address + 8
             lit = pc + int(m[1] or "0", 0) - base
             if 0 <= lit <= len(data) - 4:
@@ -90,7 +103,7 @@ def xref_arm(data, base, target):
     return hits
 
 
-LOADSTORE = (0x09, 0x20, 0x21, 0x23, 0x24, 0x25, 0x28, 0x29, 0x2B)  # addiu, lb lh lw lbu lhu, sb sh sw
+LOADSTORE = (0x09, 0x1E, 0x1F, 0x20, 0x21, 0x23, 0x24, 0x25, 0x28, 0x29, 0x2B, 0x37, 0x3F)  # addiu, lq/sq, lb..sw, ld/sd
 
 
 def xref_mips(data, base, target):
@@ -154,7 +167,7 @@ def main():
         print("\n".join(dis(data, base, arch, a.addr, a.count)))
         return
     target = as_addr(a.addr, base, data)
-    hits = xref_mips(data, base, target) if arch == "mips" else xref_arm(data, base, target)
+    hits = xref_mips(data, base, target) if arch in ("mips", "mips64") else xref_arm(data, base, target)
     for kind, off in hits:
         print("%-28s file %06X  addr %08X" % (kind, off, base + off))
     print(f"{len(hits)} references to {target:08X}")
