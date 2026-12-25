@@ -105,6 +105,7 @@ function L.stop() stopNow = true end  -- end the run normally (final shot, STATE
 local shotset = {}
 for _, f in ipairs(SHOTS or {}) do shotset[f] = true end
 local NONE = {}
+local mashPad = (MASH or 0) > 0 and parse(MASH_KEY or "cross") or NONE
 VSYNC = PCSX.Events.createEventListener("GPU::Vsync", L.safe(function()
   if quitting then return end
   if L.frame == 0 and STATE_IN then PCSX.loadSaveState(Support.File.open(STATE_IN)) end
@@ -115,7 +116,7 @@ VSYNC = PCSX.Events.createEventListener("GPU::Vsync", L.safe(function()
     apply(q.p)
     q.frames = q.frames - 1
     if q.frames <= 0 then table.remove(queue, 1) end
-  elseif (MASH or 0) > 0 and mashing(n) then apply(parse(MASH_KEY or "cross"))
+  elseif (MASH or 0) > 0 and mashing(n) then apply(mashPad)
   else apply(NONE) end
   if ((SHOT_EVERY or 0) > 0 and n % SHOT_EVERY == 0) or shotset[n] then L.shot(string.format("f%06d.png", n)) end
   if (STATE_EVERY or 0) > 0 and n % STATE_EVERY == 0 then L.save_state(string.format("%ss%06d.sstate", OUT, n)) end
