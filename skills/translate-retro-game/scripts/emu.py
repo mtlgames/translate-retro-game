@@ -685,6 +685,9 @@ def run(a):
             opts["memcard"] = sav
         cmd = [exe, rom, "--out", out, "--bios", os.path.abspath(bios), "--timeout", str(a.timeout)]
         cmd += [x for k, v in opts.items() if v for x in (f"--{k}", str(v))]
+        if os.environ.get("EMU_PS2_RENDERER") and not any(x.startswith("--renderer") for x in (a.emu_arg or [])):
+            cmd += ["--renderer", os.environ["EMU_PS2_RENDERER"]]
+        cmd += list(a.emu_arg or [])
         cwd = os.path.dirname(exe)
     elif headless:  # native: the same run as the Lua driver library's, in the host
         opts = {"route": route, "frames": a.frames, "shot-every": a.shot_every, "shots": a.shots,
