@@ -113,6 +113,30 @@ end
 
 local NONE = parse("-")
 local cur = NONE
+local shotset = {}
+for _, f in ipairs(SHOTS or {}) do shotset[f] = true end
+local loaded = not (STATE_IN_SLOT or STATE_IN)
+local skipRender = nil  -- nil = follow SKIP_RENDER / AUTO_SKIP; L.skip_render(bool) overrides at run time
+function L.skip_render(on) skipRender = on and true or false end
+local function should_skip()
+  if LIVE or not emu.skipframe or not loaded then return false end
+  if skipRender ~= nil then return skipRender end
+  if SKIP_RENDER ~= nil then return SKIP_RENDER ~= false and SKIP_RENDER ~= 0 end
+  return AUTO_SKIP == true
+end
+local function end_frame()
+  if FRAMES then return FRAMES end
+  local rem = 0
+  for i = 1, #queue do rem = rem + math.max(1, queue[i].frames) end
+  return L.frame + math.max(1, rem)
+end
+local function needed(f)
+  if f >= end_frame() - 1 then return true end
+  if shotset[f] then return true end
+  if (SHOT_EVERY or 0) > 0 and f % SHOT_EVERY == 0 then return true end
+  if (STATE_EVERY or 0) > 0 and (f % STATE_EVERY == 0 or (f - 1) % STATE_EVERY == 0) then return true end
+  return false
+end
 -- DeSmuME keeps one registerbefore callback: add yours with L.on_before(fn), run after the route's input is set.
 local beforeFns = {}
 function L.on_before(fn) beforeFns[#beforeFns + 1] = fn end
@@ -122,6 +146,7 @@ emu.registerbefore(L.safe(function()
     for _, k in pairs(KEYS) do pad[k] = cur.keys[k] == true end
     joypad.set(pad)
     stylus.set(cur.touch or { touch = false })
+    if should_skip() and not needed(L.frame + 3) then emu.skipframe() end
   end
   for _, fn in ipairs(beforeFns) do fn() end
 end))
@@ -130,15 +155,12 @@ local frameFns = {}
 function L.on_frame(fn) frameFns[#frameFns + 1] = fn end
 function L.stop() L.stopped = true end  -- the driver ends the run (final shot, STATE_OUT) at this frame's check
 
-local shotset = {}
-for _, f in ipairs(SHOTS or {}) do shotset[f] = true end
 local ending = false
 L.safe(function()
   if not LIVE then emu.speedmode("maximum") end
   if ROUTE then L.load_route(ROUTE) end
 end)()
 
-local loaded = not (STATE_IN_SLOT or STATE_IN)
 emu.registerafter(L.safe(function()
   if not loaded then loaded = true; savestate.load(STATE_IN or STATE_IN_SLOT); return end  -- at a frame boundary
   L.frame = L.frame + 1

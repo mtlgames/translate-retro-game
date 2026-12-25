@@ -10,7 +10,8 @@ System from the ROM extension:
                         unless --script/--var; ~40% less CPU, 11 MB vs ~85 MB), else Mesen.exe --testRunner
   .gba               -> Mesen (needs <Mesen dir>/Firmware/gba_bios.bin: fetch_emu.py gba-bios)
   .nds               -> DeSmuME: desmume-headless beside DeSmuME.exe when there (QA fork; no window, display or
-                        sound, draws only shot/saved frames unless --script/--var; 3-6x faster, ~150 MB vs ~275 MB).
+                        sound, draws only shot/saved frames — including --script/--var runs unless the script shoots,
+                        saves or stops dynamically; override with --var SKIP_RENDER=0/1; 3-6x faster, ~150 MB vs ~275 MB).
                         QA fork DeSmuME.exe (has --headless): no window, own ini per run, PNG shots, path states,
                         exec hooks under JIT. Stock: window opens, Lua via lua51.dll beside the exe, shared
                         desmume.ini edited then restored, slot states, --debugger needed for exec hooks
@@ -37,8 +38,9 @@ Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, ot
 --timeout defaults to max(300, frames/50 + 60) s, frames from --frames or the route.
 Emulator lookup: --emu, then tools/**/<exe> in the current repo (each project keeps its own downloaded copy), then env
 MESEN / DESMUME / PCSX_REDUX / PPSSPP_HEADLESS.
-Emulators run at below-normal priority, at most env EMU_SLOTS at once machine-wide (default half the cores; emu.py,
+Emulators run at idle priority, at most env EMU_SLOTS at once machine-wide (default half the cores; emu.py,
 play.py, psp.py, scene_states.py share them): a run past the limit prints "waiting for a free emulator slot" and queues.
+On Windows, env EMU_CPU_CAP=1..99 hard-caps combined headless emulator CPU usage to that percentage (0/100 = uncapped).
 Paths may be Git Bash style (/c/Users/...): they are read as C:/Users/... on Windows.
 --selfcheck (once per new emulator, before any edits): boots ROM twice to --frames (default 900), once pressing Start
 (or --mash-key) there, and exits 1 unless both pass --smoke, the Start run's final frame differs from the idle one (input reaches the
@@ -246,6 +248,75 @@ def desmume_ini(exe, out, battery):
 
 
 _JOB = None
+_CAP_JOB = None
+_CAP_JOB_LOCAL = None
+_CAP_JOB_NAME = r"Local\translate-retro-game-emu-cpu-cap"
+
+
+def cpu_cap_pct():
+    """Parse env EMU_CPU_CAP: 1..99 caps combined headless emulator CPU to that percentage; empty/0/100 = uncapped."""
+    raw = (os.environ.get("EMU_CPU_CAP") or "").strip()
+    if not raw:
+        return None
+    try:
+        pct = int(raw)
+    except ValueError:
+        sys.exit(f"EMU_CPU_CAP={raw!r}: want an integer 1..99 (or 0/100 for uncapped)")
+    if pct in (0, 100):
+        return None
+    if not (1 <= pct <= 99):
+        sys.exit(f"EMU_CPU_CAP={raw!r}: want 1..99 (or 0/100 for uncapped)")
+    return pct
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.OpenProcess.restype = w.HANDLE
+    k.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+    k.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD)
+    k.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
+    k.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
+    k.CloseHandle.argtypes = (w.HANDLE,)
+    return k
+
+
+def cap_cpu(pid, pct=None):
+    """Windows: when env EMU_CPU_CAP=1..99 (or pct) is set, assign pid to a shared job object with a hard CPU rate
+    cap so parallel headless emulators cannot exceed that percentage of total host CPU. Call BEFORE kill_with_us so
+    the per-run kill-on-close job nests inside the shared cap job. Falls back to an anonymous job if another parent
+    job tree already owns the shared name. Elsewhere a no-op."""
+    global _CAP_JOB, _CAP_JOB_LOCAL
+    if pct is None:
+        pct = cpu_cap_pct()
+    if os.name != "nt" or not pct:
+        return False
+    import ctypes
+    from ctypes import wintypes as w
+    k = _kernel32()
+
+    class CpuRate(ctypes.Structure):  # JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+        _fields_ = [("ControlFlags", w.DWORD), ("CpuRate", w.DWORD)]
+
+    info = CpuRate(0x1 | 0x4, pct * 100)  # JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | HARD_CAP (0.01% units)
+    if _CAP_JOB is None:
+        _CAP_JOB = k.CreateJobObjectW(None, _CAP_JOB_NAME)
+    h = k.OpenProcess(0x0101, False, pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+    if not h:
+        return False
+    try:
+        # 15 = JobObjectCpuRateControlInformation
+        if _CAP_JOB and k.SetInformationJobObject(_CAP_JOB, 15, ctypes.byref(info), ctypes.sizeof(info)):
+            if k.AssignProcessToJobObject(_CAP_JOB, h):
+                return True
+        if _CAP_JOB_LOCAL is None:
+            _CAP_JOB_LOCAL = k.CreateJobObjectW(None, None)
+        if _CAP_JOB_LOCAL and k.SetInformationJobObject(_CAP_JOB_LOCAL, 15, ctypes.byref(info), ctypes.sizeof(info)):
+            return bool(k.AssignProcessToJobObject(_CAP_JOB_LOCAL, h))
+        return False
+    finally:
+        k.CloseHandle(h)
 
 
 def kill_with_us(pid):
@@ -257,13 +328,7 @@ def kill_with_us(pid):
         return
     import ctypes
     from ctypes import wintypes as w
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateJobObjectW.restype = k.OpenProcess.restype = w.HANDLE
-    k.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
-    k.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD)
-    k.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
-    k.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
-    k.CloseHandle.argtypes = (w.HANDLE,)
+    k = _kernel32()
     if _JOB is None:
         class Basic(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
             _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", w.DWORD), ("c", ctypes.c_size_t),
@@ -288,8 +353,8 @@ PCSX_QA = b"agent-qa: no audio device"  # -headless help text: only the QA fork 
 DS_HEADLESS = "desmume-headless.exe"  # QA fork of DeSmuME (Windows)
 PS2_HEADLESS = "pcsx2-headless" + (".exe" if os.name == "nt" else "")  # QA fork of PCSX2
 
-# Windows: emulators run uncapped, so at normal priority parallel runs starved the desktop (slow typing)
-LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+# Windows: emulators run uncapped, so idle priority lets interactive apps preempt them immediately
+LOW_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
 
 
 def emu_slot():
@@ -546,6 +611,11 @@ def run(a):
         g["STATE_IN"] = mesen_state(exe, os.path.abspath(a.state_in), out)
     if system in ("psx", "ps2") or dsfork:
         g["STATE_IN"] = a.state_in and os.path.abspath(a.state_in)
+    if system == "nds":
+        # desmume-headless --lua: auto-skip unshot frames unless a script may shoot, save or stop dynamically
+        src = "\n".join(re.sub(r"--[^\n]*", "", open(s, encoding="utf-8").read()) for s in (a.script or []))
+        g["AUTO_SKIP"] = not re.search(
+            r"\b(L\.(shot|stop|save_state)|gui\.(savepng|gdscreenshot|getpixel)|savestate\.save|dofile)\b", src)
     if system == "nds" and not dsfork:  # stock DeSmuME saves/loads numbered slots only: <out>/<rom name>.ds<N>
         if a.state_in:
             shutil.copy(a.state_in, os.path.join(out, f"{stem}.ds{DS_SLOT_IN}"))
@@ -656,6 +726,7 @@ def run(a):
         if sav:
             cmd += ["-memcard1", sav]
         cwd = os.path.dirname(exe)  # -portable keeps settings and (without --sav) memory cards beside the exe
+    cap = cpu_cap_pct()
     slot = emu_slot()  # before t0: time queued for a slot is not the emulator's --timeout
     t0 = time.time()
     stdout = ""
@@ -669,6 +740,7 @@ def run(a):
         for _ in range(3):
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                  errors="replace", cwd=cwd, **extra)  # stderr=DEVNULL made runs ~4x slower
+            cap_cpu(p.pid, cap)
             kill_with_us(p.pid)
             print(f"emulator pid {p.pid} (to stop only this run: taskkill /T /F /PID {p.pid})", flush=True)
             try:

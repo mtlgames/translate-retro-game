@@ -64,6 +64,25 @@ class EmuTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "temp dir"):
                 emu.run(a)
 
+    def test_nds_auto_skip_detection(self):
+        from types import SimpleNamespace
+        for body, want in (
+            ('L.on_frame(function(n) end)\n-- L.shot("commented")\n', "AUTO_SKIP = true"),
+            ('L.on_frame(function(n) L.shot("dyn.png") end)\n', "AUTO_SKIP = false"),
+            ('L.on_frame(function(n) L.stop() end)\n', "AUTO_SKIP = false"),
+        ):
+            with tempfile.TemporaryDirectory() as d:
+                scr = os.path.join(d, "probe.lua")
+                open(scr, "w", encoding="utf-8").write(body)
+                a = SimpleNamespace(state_in=None, rom="game.nds", route=None, route_str=None, frames=10,
+                                    emu=os.path.join(d, "desmume-headless.exe"), state_every=0, out=d,
+                                    state_out=None, shots=None, shot_every=0, mash=0, mash_key=None,
+                                    debugger=False, script=[scr], var=None, bios=None, sav=None, show=False,
+                                    timeout=60)
+                with self.assertRaises(OSError):
+                    emu.run(a)
+                self.assertIn(want, open(os.path.join(d, "_run.lua"), encoding="utf-8").read())
+
     def test_help_lists_buttons_and_saves(self):
         r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SCRIPTS, "emu.py"), "--help"],
                            capture_output=True, text=True, encoding="utf-8")
@@ -238,6 +257,19 @@ class EmuSlot(unittest.TestCase):
             held.close()
             emu.emu_slot().close()
 
+    def test_idle_priority_and_cpu_cap_pct(self):
+        if os.name == "nt":
+            self.assertEqual(emu.LOW_PRIORITY, subprocess.IDLE_PRIORITY_CLASS)
+        for val, want in ((None, None), ("", None), ("0", None), ("100", None), (" 55 ", 55), ("1", 1), ("99", 99)):
+            env = {} if val is None else {"EMU_CPU_CAP": val}
+            with patch.dict(os.environ, env, clear=False):
+                if val is None:
+                    os.environ.pop("EMU_CPU_CAP", None)
+                self.assertEqual(emu.cpu_cap_pct(), want)
+        for bad in ("abc", "-5", "101"):
+            with patch.dict(os.environ, {"EMU_CPU_CAP": bad}), self.assertRaises(SystemExit):
+                emu.cpu_cap_pct()
+
 
 @unittest.skipUnless(os.name == "nt", "Windows job objects")
 class KilledCaller(unittest.TestCase):
@@ -247,6 +279,25 @@ class KilledCaller(unittest.TestCase):
                 "print(p.pid, flush=True); time.sleep(60)")
         par = subprocess.Popen([sys.executable, "-c", code, str(SCRIPTS)], stdout=subprocess.PIPE, text=True)
         pid = int(par.stdout.readline())
+        par.kill(), par.wait()
+        time.sleep(1)
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        self.assertNotIn(str(pid), out)
+
+    def test_cpu_cap_nests_with_kill_with_us(self):
+        code = ("import ctypes, sys, subprocess, time; from ctypes import wintypes as w\n"
+                "sys.path.insert(0, sys.argv[1]); import emu\n"
+                "emu._CAP_JOB_NAME = f'Local\\\\translate-retro-game-test-cap-{os.getpid()}'\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "ok = emu.cap_cpu(p.pid, 35); emu.kill_with_us(p.pid)\n"
+                "class CpuRate(ctypes.Structure): _fields_ = [('ControlFlags', w.DWORD), ('CpuRate', w.DWORD)]\n"
+                "k = emu._kernel32(); k.QueryInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.c_void_p)\n"
+                "r = CpuRate(); job = emu._CAP_JOB or emu._CAP_JOB_LOCAL\n"
+                "q = k.QueryInformationJobObject(job, 15, ctypes.byref(r), ctypes.sizeof(r), None)\n"
+                "print(p.pid, int(ok), int(q), r.ControlFlags, r.CpuRate, flush=True); time.sleep(60)")
+        par = subprocess.Popen([sys.executable, "-c", "import os;" + code, str(SCRIPTS)], stdout=subprocess.PIPE, text=True)
+        pid, ok, q, flags, rate = map(int, par.stdout.readline().split())
+        self.assertEqual((ok, q, flags, rate), (1, 1, 0x5, 3500))
         par.kill(), par.wait()
         time.sleep(1)
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout

@@ -175,12 +175,14 @@ class Run:
         extra = [f'--appendconfig={os.path.abspath(x.split("=", 1)[1])}' if x.startswith('--appendconfig=') else x
                  for x in extra]
         cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
-        from emu import kill_with_us, emu_slot, LOW_PRIORITY  # kill_with_us: a killed caller (a tool timeout skips
+        from emu import cap_cpu, cpu_cap_pct, kill_with_us, emu_slot, LOW_PRIORITY  # kill_with_us: a killed caller (a tool timeout skips
+        cap = cpu_cap_pct()
         self.slot = emu_slot()                                # atexit): gloria runs left PPSSPPHeadless up
         self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
         self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | LOW_PRIORITY)
         atexit.register(self.close)   # a probe script that never calls close() left it running, holding the ISO
+        cap_cpu(self.p.pid, cap)
         kill_with_us(self.p.pid)
         self.ws = None; t0 = time.time()
         try:   # a failed start (missing state, port) must not leave the emulator running and holding the ISO
