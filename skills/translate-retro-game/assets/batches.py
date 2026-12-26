@@ -192,6 +192,8 @@ def kind(char):
 def has_term(jp, term):
     """term occurs as a whole kana or kanji run: ミン isn't in タイミング, くも isn't in ぼくも."""
     jp = jp.replace(" / ", "")
+    if term not in jp:  # past 512 terms re's cache overflows and every call compiles: lint took minutes
+        return False
     for m in re.finditer(re.escape(term), jp):
         a, b = m.start(), m.end()
         if (a == 0 or kind(jp[a - 1]) != kind(term[0])) and (b == len(jp) or kind(jp[b]) != kind(term[-1])):
