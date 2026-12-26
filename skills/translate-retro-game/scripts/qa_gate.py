@@ -307,9 +307,13 @@ def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclu
             with open(os.path.join(manifest + ".snap", bh + ".json"), "w", encoding="utf-8", newline="\n") as f:
                 json.dump(snap, f)
     print(f"{new} sheets added, {changed} changed since their verdicts, {len(known)} in manifest")
-    if not new and not known:
-        pngs = sum(len(glob.glob(os.path.join(d, "**", "*.png"), recursive=True)) for d in dirs)
-        print(f"warning: no file matched --glob {pattern!r}" + (f" ({pngs} PNGs there: pass --glob)" if pngs else ""))
+    have = {os.path.normcase(os.path.abspath(row[0])) for row in known.values()}
+    left = [f for d in dirs for f in glob.glob(os.path.join(d, "**", "*.png"), recursive=True)
+            if os.path.normcase(os.path.abspath(f)) not in have and not skip(os.path.relpath(f, base).replace(os.sep, "/"))
+            and not re.fullmatch(r"([fm]\d{5,}|final)\.png", os.path.basename(f))]  # emu.py's own frames
+    if left or not known:
+        print(f"warning: {len(left)} PNGs match neither --glob {pattern!r} nor --exclude, so nobody will review them"
+              + (f" (first: {left[0]}); pass --glob \"*.png\"" if left else ""))
     return 0
 
 
@@ -511,6 +515,30 @@ def _selftest():
         init(man, [tour], "*.png", exclude=["sheet_*.png", "*/frames/*"])
         init(man, [tour], "*.png")
         assert sorted(read_manifest(man)) == ["s01/sheet", "s02_sheet"]
+        ch, rep, vf = os.path.join(d, "story"), os.path.join(d, "r.md"), os.path.join(d, "sv", "ch1.tsv")
+        os.makedirs(ch)
+        put(os.path.join(ch, "ch1.txt"), b"one")
+        put(rep, "### Critical\nNone. The callbacks hold:\n- the bell\n### Minor\nNone.\n### Assessment\nok\n")
+        sman = os.path.join(d, "s.tsv")
+        init(sman, [ch], "*.txt")
+        assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 0
+        put(os.path.join(ch, "ch1.txt"), b"two")
+        time.sleep(0.05)
+        init(sman, [ch], "*.txt")
+        assert check(sman, os.path.dirname(vf)) == 1  # the old verdict does not cover the new text
+        put(vf, open(vf, "rb").read())
+        assert check(sman, os.path.dirname(vf)) == 1  # nor does a copy of it
+        time.sleep(0.05)
+        assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 0  # a re-review in the same words does
+        for bad in ("None of the callbacks survive.", "1. ch1:4 wrong speaker"):
+            put(rep, f"### Critical\n{bad}\n### Assessment\nok\n")
+            assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 1
+        import contextlib, io
+        put(os.path.join(tour, "menu.png"), b"menu")
+        for args, want in (({}, True), ({"exclude": ["menu.png"]}, False)):
+            with contextlib.redirect_stdout(io.StringIO()) as o:
+                init(os.path.join(d, "g.tsv"), [tour], "*sheet*.png", **args)
+            assert ("nobody will review" in o.getvalue()) == want, o.getvalue()
     _selftest_scope()
     print("selftest ok")
 
