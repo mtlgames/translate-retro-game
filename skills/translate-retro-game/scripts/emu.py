@@ -826,31 +826,46 @@ def case_clash(out):
         return next((n for n in os.listdir(parent) if n.lower() == name.lower() and n != name), None)
 
 
+CONFIRM = {"nds": ("a", "start", "t128,96"), "snes": ("start", "a"), "gba": ("start", "a")}  # else PlayStation
+
+
 def selfcheck(a):
-    """setup.md's done-when in one call: boots (smoke), Start changes the screen, a Lua probe's log line lands."""
+    """setup.md's done-when in one call: boots (smoke), Start changes the screen, a Lua probe's log line lands.
+    Start at frame 900 lands on a logo or a movie in half the games, so a failure is tried once more with every
+    confirm key in turn up to frame 4,000; --frames or --mash-key asks for one exact press instead."""
     out = os.path.abspath(a.out)
-    lua = not (os.path.splitext(a.rom)[1].lower() in (".iso", ".cso") and is_psp(a.rom))  # PPSSPP has no Lua
+    ext = os.path.splitext(a.rom)[1].lower()
+    lua = not (ext in (".iso", ".cso") and is_psp(a.rom))  # PPSSPP has no Lua
     os.makedirs(out, exist_ok=True)
     probe = os.path.join(out, "selfcheck_probe.lua")
     with open(probe, "w") as f:
         f.write('L.log("SELFCHECK lua ok")\n')
-    wait, rc, key = a.frames or 900, {}, a.mash_key or "start"  # guardian's card prompt took only circle
-    for name, r in (("idle", f"{wait + 246} -"), ("start", f"{wait} -;6 {key};240 -")):
-        b = argparse.Namespace(**vars(a))
-        # only the Start run must show content: the idle run may sit on a black fade or attract-mode gap at that frame
-        b.out, b.route, b.route_str, b.frames, b.smoke, b.sheet = os.path.join(out, name), None, r, None, name == "start", False
-        b.shots, b.shot_every, b.state_every, b.state_in, b.state_out, b.mash = None, 0, 0, None, None, 0
-        b.script = (a.script or []) + ([probe] if lua else [])
-        rc[name] = run(b)
-    fails = [f"{n} run: exit {c}" for n, c in rc.items() if c]
-    if not fails:
-        finals = [sheetmod.read_png(os.path.join(out, n, "final.png")) for n in ("idle", "start")]
-        if sheetmod.diff(*finals) == 0:
-            fails.append(f"{key} at frame {wait} changed nothing: input doesn't reach the game, or press later "
-                         f"(--frames) on a screen that takes {key}, or press another key (--mash-key circle; a touch-only NDS game: t128,96)")
-        log = os.path.join(out, "start", "log.txt")
-        if lua and "SELFCHECK lua ok" not in (open(log, encoding="utf-8").read() if os.path.exists(log) else ""):
-            fails.append("the probe's L.log line is missing from start/log.txt: --script Lua doesn't run")
+
+    def attempt(presses, frames, what, smoke):
+        rc = {}
+        for name, r in (("idle", f"{frames} -"), ("start", presses)):
+            b = argparse.Namespace(**vars(a))
+            # only the Start run must show content: the idle run may sit on a black fade or attract-mode gap at that frame
+            b.out, b.route, b.route_str, b.frames, b.smoke, b.sheet = os.path.join(out, name), None, r, None, name == "start" and smoke, False
+            b.shots, b.shot_every, b.state_every, b.state_in, b.state_out, b.mash = None, 0, 0, None, None, 0
+            b.script = (a.script or []) + ([probe] if lua else [])
+            rc[name] = run(b)
+        fails = [f"{n} run: exit {c}" for n, c in rc.items() if c]
+        if not fails:
+            if sheetmod.diff(*(sheetmod.read_png(os.path.join(out, n, "final.png")) for n in ("idle", "start"))) == 0:
+                fails.append(f"{what} changed nothing: input doesn't reach the game, or press later "
+                             "(--frames) or another key (--mash-key circle; a touch-only NDS game: t128,96)")
+            log = os.path.join(out, "start", "log.txt")
+            if lua and "SELFCHECK lua ok" not in (open(log, encoding="utf-8").read() if os.path.exists(log) else ""):
+                fails.append("the probe's L.log line is missing from start/log.txt: --script Lua doesn't run")
+        return fails
+    wait, key = a.frames or 900, a.mash_key or "start"  # guardian's card prompt took only circle
+    fails = attempt(f"{wait} -;6 {key};240 -", wait + 246, f"{key} at frame {wait}", True)
+    if fails and not a.frames and not a.mash_key and not any("L.log" in f for f in fails):
+        keys = CONFIRM.get(SYSTEMS.get(ext), ("start", "circle", "cross"))
+        steps = [f"6 {k};120 -" for k in keys] * (3150 // (126 * len(keys)))
+        print("selfcheck: " + "; ".join(fails) + f". Trying {', '.join(keys)} in turn up to frame {900 + 126 * len(steps)}")
+        fails = attempt(";".join(["900 -", *steps]), 900 + 126 * len(steps), f"{', '.join(keys)} from frame 900 on", False)
     print("SELFCHECK " + ("FAIL\n  " + "\n  ".join(fails) if fails else "ok: boots, input, " + ("Lua" if lua else "no Lua (PSP)")))
     return 1 if fails else 0
 

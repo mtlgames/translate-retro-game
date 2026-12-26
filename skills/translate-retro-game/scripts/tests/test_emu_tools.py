@@ -103,7 +103,13 @@ class EmuTest(unittest.TestCase):
 
     def test_selfcheck(self):
         self.assertEqual(self.selfcheck(False, "SELFCHECK lua ok\n"), 0)
-        self.assertEqual(self.selfcheck(True, "SELFCHECK lua ok\n"), 1)   # Start changed nothing
+        routes = []  # half the games are still in a logo at frame 900: tried again with every confirm key
+        self.assertEqual(self.selfcheck(True, "SELFCHECK lua ok\n", routes=routes), 1)
+        self.assertEqual(len(routes), 4)
+        self.assertTrue(routes[3].startswith("900 -;6 start;120 -;6 a;120 -;6 start;"), routes[3])
+        routes = []
+        self.assertEqual(self.selfcheck(True, "SELFCHECK lua ok\n", key="circle", routes=routes), 1)
+        self.assertEqual(len(routes), 2)  # an exact press was asked for: no second try
         self.assertEqual(self.selfcheck(False, ""), 1)                     # probe never logged
         self.assertEqual(self.selfcheck(False, "SELFCHECK lua ok\n", rc=3), 1)
         routes = []  # guardian (PS1): the boot card prompt ignores Start, takes circle
