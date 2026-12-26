@@ -397,10 +397,12 @@ class Gotchas(unittest.TestCase):
     def test_driver_globals_cannot_be_overwritten(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as d:
-            args = SimpleNamespace(state_in=None, rom="game.cue", route=None, route_str=None,
+            cue = os.path.join(d, "game.cue")
+            Path(cue).write_text("")  # emu.py reads it to tell PS1 from PS2
+            args = SimpleNamespace(state_in=None, rom=cue, route=None, route_str=None,
                                    frames=1, emu="pcsx-redux.exe", state_every=0, out=d, state_out=None,
                                    shots=None, shot_every=0, mash=0, mash_key=None, debugger=False)
-            for name in ("SHOTS", "OUT", "ROOT", "FRAMES", "ROUTE", "L", "VSYNC", "PAUSED"):
+            for name in ("SHOTS", "OUT", "ROOT", "FRAMES", "ROUTE", "L", "VSYNC", "PAUSED", "KEYS", "queue", "mashN"):
                 args.var = [name + "={}"]
                 # guardian passed --var ROUTE=...: the message names the way out
                 with self.assertRaisesRegex(SystemExit, f"driver global: rename .*W{name}.*--route"):

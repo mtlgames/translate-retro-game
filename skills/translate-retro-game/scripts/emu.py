@@ -637,7 +637,10 @@ def run(a):
             eq += "="
         return (f"L.safe(function() local f, e = (loadstring or load)([{eq}[\n{src}]{eq}], {lua_value(chunk)}); "
                 f"if not f then error(e, 0) end; {assign}f() end)()")
-    parts = [head, open(os.path.join(HERE, "lua", LIB["snes" if mesen else system]), encoding="utf-8").read()]
+    driver = open(os.path.join(HERE, "lua", LIB["snes" if mesen else system]), encoding="utf-8").read()
+    for names in re.findall(r"^local (?:function )?([\w, ]+)", driver, re.M):
+        reserved.update(re.split(r"[, ]+", names.strip()))  # --var KEYS set the driver's own key table, not the script's KEYS
+    parts = [head, driver]
     for kv in a.var or []:
         name, sep, value = kv.partition("=")
         name = name.strip()
