@@ -11,7 +11,8 @@ gets a screenshot, a replay of the last few seconds and the line of text on scre
 - **By hand (no agent needed):** see *Start it yourself* at the end.
 
 The game opens in its emulator with your usual controls. A small script window opens beside it (Mesen and
-DeSmuME: a Lua window; PS1: a "Human QA" panel). **Leave it open**: closing it stops reporting.
+DeSmuME: a Lua window; PS1: a "Human QA" panel). **Leave it open**: closing it stops reporting. PS2 has no second
+window: the title bar of the game shows the report key.
 
 ## 2. Report a problem
 
@@ -69,11 +70,12 @@ Or play straight from a terminal, without the tab:
 python -X utf8 SKILL/humanqa.py play build/GAME.sfc --strings build/strings.tsv
 ```
 
-- The build's own file: `.sfc` (SNES), `.gba`, `.nds`, or the `.cue` of a PS1 disc.
+- The build's own file: `.sfc` (SNES), `.gba`, `.nds`, or the `.cue` or `.iso` of a PS1 or PS2 disc.
 - `--sav FILE`: start from a save. Each session's save is kept in `work/qa/human/_run/<session>/`; pass it to
-  continue where you stopped. PS1 needs a memory card: `--sav card.mcd`.
+  continue where you stopped. PS1 needs a memory card: `--sav card.mcd`. PS2 starts with an empty
+  one, or `--sav card.ps2`.
 - `--report N`: start a few seconds before report N (to check its fix).
-- Games whose text needs the project's own hook (most NDS and PS1 projects) need it here too, or reports won't name
+- Games whose text needs the project's own hook (most NDS, PS1 and PS2 projects) need it here too, or reports won't name
   the line; ask the agent once for the exact flags, e.g. `--hook tools/lua/textlog.lua --text-convert
   tools/textcov.py:convert`.
 - With the tab, put those flags in `--play-arg=` (one per flag) so every session started there uses them.

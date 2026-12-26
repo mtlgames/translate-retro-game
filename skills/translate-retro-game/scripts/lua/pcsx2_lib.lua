@@ -39,7 +39,7 @@ function L.fail(msg)
     f:write(tostring(msg) .. "\n")
     f:close()
   end
-  L.finish(2)
+  if not LIVE then L.finish(2) end  -- a person is playing: report it (humanqa.py prints it), keep the game
 end
 
 function L.safe(fn)
@@ -137,7 +137,8 @@ pcsx2.on_frame(L.safe(function()
   L.frame = L.frame + 1
   local n = L.frame
   local q = queue[1]
-  if q then
+  if LIVE then  -- humanqa.py: the player's own pad (pcsx2-headless --play), never overridden
+  elseif q then
     pcsx2.set_input(q.spec)
     q.frames = q.frames - 1
     if q.frames <= 0 then table.remove(queue, 1) end
@@ -158,7 +159,7 @@ pcsx2.on_frame(L.safe(function()
     fn(n)
   end
 
-  if quitting then return end
+  if quitting or LIVE then return end  -- LIVE: the player ends the session by closing the window
   if stopNow or (FRAMES and n >= FRAMES) or (not FRAMES and L.route_done()) then
     L.shot("final.png")
     L.log("final frame " .. n)

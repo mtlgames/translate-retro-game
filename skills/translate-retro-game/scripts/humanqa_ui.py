@@ -86,9 +86,9 @@ def check_build(report, default_rom):
     for p in reversed(report.get("repros") or []):
         if not p["same"] and os.path.exists(p["rom"]):
             return p["rom"]
-    system = hq.SYSTEM_OF.get(os.path.splitext(report["rom"])[1].lower())
+    system = report.get("system") or hq.system_of(report["rom"])
     same = [p for p in ([default_rom] if default_rom else []) + builds()
-            if hq.SYSTEM_OF.get(os.path.splitext(p)[1].lower()) == system]
+            if hq.system_of(p) == system]
     return same[0] if same else report["rom"]
 
 

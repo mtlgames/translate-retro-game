@@ -9,11 +9,12 @@ pick it up, fix it, and show a before/after without the user replaying anything.
 | SNES, GBA | MesenCE / Mesen2 (GBA: `Firmware/gba_bios.bin`) | Page Down | `sram.srm` / `save.sav` |
 | PS1 | PCSX-Redux | Page Down, or **Report issue** in its small "Human QA" window | `card.mcd` (the session's card) |
 | NDS | DeSmuME QA fork (`fetch_emu.py desmume`; stock DeSmuME has no path states) | Page Down | `save.dsv` |
+| PS2 | PCSX2 QA fork, qa-2 or later (`fetch_emu.py pcsx2-headless`; Windows; needs the PS2 BIOS) | Page Down | `card.ps2`, plus `rewind-card.ps2` (the card at the rewind state) |
 
 PSP is out: PPSSPP has no Lua. One capture core (`lua/humanqa_core.lua`) runs on every system, with one backend per
-emulator (`humanqa.lua` Mesen, `humanqa_pcsx.lua`, `humanqa_desmume.lua`). Replay is exact on all four systems (rewind
+emulator (`humanqa.lua` Mesen, `humanqa_pcsx.lua`, `humanqa_desmume.lua`, `humanqa_pcsx2.lua`). Replay is exact on all five systems (rewind
 state + recorded input give the reported frame bit for bit, including NDS touches; live keyboard sessions checked on
-PS1 and NDS). The emulator pauses when its window loses focus, so the game waits while the user types the note.
+PS1, NDS and PS2). The emulator pauses when its window loses focus, so the game waits while the user types the note.
 
 ## The Orca tab (start here when the user is in Orca)
 
@@ -24,7 +25,7 @@ python -X utf8 $SKILL/scripts/humanqa.py serve --orca --play-arg=--strings=build
 Run it as a background task from the repo root. It serves `http://127.0.0.1:8787/` (next free port if taken) and
 opens it as an Orca browser tab split to the right (without `--orca`, give the user the URL). In the tab the user:
 
-- starts a play session on any ROM under `build/` (`.sfc`, `.gba`, `.nds`, a disc's `.cue`; newest first; `--rom`
+- starts a play session on any ROM under `build/` (`.sfc`, `.gba`, `.nds`, a disc's `.cue` or `.iso`; newest first; `--rom`
   sets the default) and stops it; the session's
   output is under Log. `--play-arg` flags go to every session started there (`--hook`, `--var`, `--sav`...).
 - sees reports arrive, filtered by Needs you (`fixed`), Open (`open`, `fixing`), Done, All;
@@ -57,7 +58,7 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
 - `--strings`: `id<TAB>hex address` per string, the file `textcover.py` reads (`emulator-qa.md` §Text coverage). On SNES,
   with CPU addresses in it, the text ROM ranges are hooked from its address clusters and every report names the strings
   the game read last. Override with `--ranges 'C3AA38-C3BE32 ...'`. GBA does the same when every key is a cartridge
-  ROM address (`08xxxxxx`, textcover's format there). NDS and PS1 derive no ranges (text is loaded or decompressed
+  ROM address (`08xxxxxx`, textcover's format there). NDS, PS1 and PS2 derive no ranges (text is loaded or decompressed
   into RAM, keys are block ids): pass `--ranges` with the addresses the CPU reads text from, or the project's hook.
   On PS1 any range or hook starts PCSX-Redux with its debugger (read hooks are breakpoints): slower, still playable.
 - Compressed or RAM-buffered text, or keys that aren't addresses: pass the project's text hook with `--hook` and its
@@ -73,12 +74,31 @@ python -X utf8 $SKILL/scripts/humanqa.py play build/GAME.cue --sav work/saves/ba
 - Key mappings are the user's own: copied from the project Mesen's `settings.json`, DeSmuME's `desmume.ini`, or
   PCSX-Redux's portable settings (used in place). The session's save is kept in `work/qa/human/_run/<session>/` (the
   next session's `--sav`). PS1 needs a memory card: `--sav CARD.mcd`, else a copy of the emulator's `memcard1.mcd`.
+  PS2: see §PS2.
 - Emulator: one build per project serves both sides, the window the user plays in and the headless replays
-  (`repro`, `regress`); the QA fork releases ship both (`fetch_emu.py mesen|desmume|pcsx`). `play` prints the build and
+  (`repro`, `regress`); the QA fork releases ship both (`fetch_emu.py mesen|desmume|pcsx|pcsx2-headless`). `play` prints the build and
   release and warns about a headless exe installed apart from its window exe, or a stock build; each report records
   the build, and `repro`/`regress` say when they replay on a different one (drift may be the emulator, not the route).
 - DeSmuME stops on a modal "savestate does not match the ROM" box when `--state` comes from another build: use a state
   saved on this build, or `--sav`.
+
+### PS2
+
+`play` opens `pcsx2-headless --play`: the core and settings `emu.py` replays on, with a window, sound and the player's
+pad. The window title shows the report key; there is no script window. What differs from the other systems:
+
+- **Windows only**, and a qa-1 fork has no window: `play` stops and says to fetch a newer one. Stock PCSX2 can't be used
+  (no Lua).
+- **Controls** come from `[Pad1]` in `tools/pcsx2/inis/PCSX2.ini`, else the installed PCSX2's settings, else PCSX2's
+  defaults; volume and the pause and turbo keys too. Set them in standalone PCSX2 (`fetch_emu.py pcsx2`). One player. The
+  replay can't hold button pressure or the Analog toggle, so the game doesn't get them: buttons are fully pressed or not.
+- **Graphics** are the software renderer at the console's resolution, as in the replays. PCSX2's own save-state, reset and
+  graphics hotkeys are off, since they would break the replay.
+- **Memory card:** `--sav CARD.ps2`, else a new formatted card. A state replays only with the card of its moment (PCSX2
+  pulls out any other card for a second, and the game notices), so each report has `rewind-card.ps2`; `repro`, `regress`
+  and `play --report` use it. To replay by hand: `emu.py BUILD --state-in rewind.p2s --sav rewind-card.ps2 --route route.txt`.
+- **Text:** the game's own code is in RAM, so pass `--ranges` or `--hook`. Without them a report has everything but the
+  string names.
 
 ### Hooks with a converter (NDS and other games whose text keys need a lookup)
 
@@ -209,7 +229,7 @@ replace the `textcover.py` gate.
 ## Files
 
 `INBOX` = `work/qa/human/` (`--inbox`). Per report `NNN/`: `shot.png`, `now.<ext>`, `rewind.<ext>` (`.mss` Mesen,
-`.sstate` PCSX-Redux, `.dst` DeSmuME), `route.txt` (emu.py route format from the rewind state to the press; NDS touches
+`.sstate` PCSX-Redux, `.dst` DeSmuME, `.p2s` PCSX2), `route.txt` (emu.py route format from the rewind state to the press; NDS touches
 as `tX,Y`), the save, `text.txt` (raw reads, newest first), `report.json` (note, status, history, build sha1, system,
 resolved text, the hooks and vars to replay with). `inbox.jsonl` logs filings in order. States are big (120 KB on
 SNES, about 1 MB on NDS and PS1): `work/qa/human/` belongs in `.gitignore`; commit only the rulings and fixes.

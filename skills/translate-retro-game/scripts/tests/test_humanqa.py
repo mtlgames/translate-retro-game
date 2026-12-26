@@ -1,16 +1,20 @@
 """humanqa.py: report staging, string lookup, status; with MESEN set, the live Lua capture on a tiny LoROM."""
+import argparse
 import configparser
 import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+import emu  # noqa: E402
 import humanqa  # noqa: E402
 import sheet  # noqa: E402
 
@@ -357,12 +361,88 @@ class Platforms(unittest.TestCase):
             hook.write_text("-- project hook\n")
             out = Path(d, "live.lua")
             for lib, backend in (("mesen_lib.lua", "humanqa.lua"), ("pcsx_lib.lua", "humanqa_pcsx.lua"),
-                                 ("desmume_lib.lua", "humanqa_desmume.lua")):
+                                 ("desmume_lib.lua", "humanqa_desmume.lua"), ("pcsx2_lib.lua", "humanqa_pcsx2.lua")):
                 humanqa.write_lua(str(out), "LIVE = true", lib, backend, [str(hook)])
                 text = out.read_text(encoding="utf-8")
                 marks = [text.index(m) for m in ("LIVE = true", "function L.write_file", "function HQ.start",
                                                  "HQ.start({", "-- project hook")]
                 self.assertEqual(marks, sorted(marks), backend)
+
+
+def ps2_iso(path, boot=b"BOOT2 = cdrom0:\\SLPS_000.00;1\r\n"):
+    """The least ISO9660 that emu.is_ps2 reads: a volume descriptor, a root directory, SYSTEM.CNF."""
+    img = bytearray(24 * 2048)
+    name = b"SYSTEM.CNF;1"
+    rec = bytearray(33 + len(name) + (len(name) + 1) % 2)
+    rec[0], rec[32] = len(rec), len(name)
+    struct.pack_into("<I", rec, 2, 21)
+    struct.pack_into("<I", rec, 10, len(boot))
+    rec[33:33 + len(name)] = name
+    img[16 * 2048:16 * 2048 + 6] = b"\x01CD001"
+    struct.pack_into("<I", img, 16 * 2048 + 158, 20)
+    struct.pack_into("<I", img, 16 * 2048 + 166, 2048)
+    img[20 * 2048:20 * 2048 + len(rec)] = rec
+    img[21 * 2048:21 * 2048 + len(boot)] = boot
+    Path(path).write_bytes(img)
+
+
+class PS2(unittest.TestCase):
+    def test_disc_images_are_told_apart(self):
+        import humanqa_ui
+        with tempfile.TemporaryDirectory() as d:
+            ps2, ps1 = os.path.join(d, "a.iso"), os.path.join(d, "b.iso")
+            ps2_iso(ps2)
+            ps2_iso(ps1, b"BOOT = cdrom:\\SLPS_000.00;1\r\n")
+            self.assertEqual((humanqa.system_of(ps2), humanqa.system_of(ps1)), ("ps2", "psx"))
+            self.assertEqual(humanqa.system_of(os.path.join(d, "gone.cue")), "psx")  # a deleted build: by extension
+            # a PS2 report is never opened on a PS1 build that happens to be newer
+            with mock.patch.object(humanqa_ui, "builds", lambda: [ps1, ps2]):
+                self.assertEqual(humanqa_ui.check_build({"rom": "old.iso", "system": "ps2"}, None), ps2)
+
+    def test_rewind_state_keeps_its_own_memory_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            inbox, stage = os.path.join(d, "inbox"), Path(d, "inbox", "_incoming", "s")
+            stage.mkdir(parents=True)
+            ring, card, rid = Path(d, "ring3.p2s"), Path(d, "memcard1.ps2"), "s_f0000500"
+            ring.write_bytes(b"RING")
+            Path(d, "ring3.p2s.card").write_bytes(b"BEFORE SAVING")
+            card.write_bytes(b"AT THE PRESS")
+            sheet.write_png(str(stage / f"{rid}.png"), 1, 1, [b"\0\0\0"])
+            for suffix, data in ((".now.p2s", b"NOW"), (".route.txt", b"10 cross+lx=-0.52\n"), (".text.txt", b"")):
+                (stage / (rid + suffix)).write_bytes(data)
+            (stage / f"{rid}.json").write_text(json.dumps(
+                {"id": rid, "frame": 500, "rewind_frame": 360, "system": "ps2", "state_ext": "p2s",
+                 "rewind_path": str(ring).replace("\\", "/")}))
+            ctx = {"rom": "b.iso", "rom_sha1": "0" * 40, "strings": None, "ranges": None, "hooks": [], "vars": [],
+                   "table": {}, "script_dir": d, "no_prompt": True, "mask": humanqa.NOMASK, "system": "ps2",
+                   "save_file": str(card)}
+            r = humanqa.finalize(str(stage / f"{rid}.json"), inbox, ctx)
+            rd = humanqa.report_dir(inbox, r["n"])
+            self.assertEqual(Path(humanqa.state_file(rd, "rewind")).read_bytes(), b"RING")
+            self.assertEqual(Path(humanqa.save_file(rd)).read_bytes(), b"AT THE PRESS")
+            sav = humanqa.rewind_card(rd)
+            self.assertEqual((sav[0], Path(sav[1]).read_bytes()), ("--sav", b"BEFORE SAVING"))
+            self.assertEqual(humanqa.rewind_card(d), [])
+
+    def test_play_needs_the_fork_with_a_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d, emu.PS2_HEADLESS)
+            exe.write_bytes(b"MZ qa-1")
+            a = argparse.Namespace(emu=str(exe), var=[], hook=[], sav=None)
+            with self.assertRaises(SystemExit) as e:
+                humanqa.launch_pcsx2(a, "g.iso", {}, d)
+            self.assertIn("qa-2 or later", str(e.exception))
+            exe.write_bytes(b"MZ --pause-unfocused")
+            bios = Path(d, "ps2-bios.bin")
+            bios.write_bytes(b"")
+            with mock.patch.dict(os.environ, {"PS2_BIOS": str(bios)}), \
+                    mock.patch.object(humanqa.subprocess, "Popen") as popen:
+                _, card, _, kept = humanqa.launch_pcsx2(a, "g.iso", {}, d)
+            cmd = popen.call_args[0][0]
+            self.assertEqual(cmd[:2] + cmd[4:6], [str(exe), "g.iso", "--bios", str(bios)])
+            self.assertIn("--play", cmd)
+            self.assertEqual((card, kept), (os.path.join(d, "memcard1.ps2"),) * 2)
+            self.assertEqual(humanqa.emulator_notes("ps2", humanqa.emulator_id("ps2", str(exe))), [])
 
 
 class ReportKey(unittest.TestCase):
