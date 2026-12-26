@@ -285,6 +285,30 @@ def _kernel32():
     return k
 
 
+def cpu_times(handle=None):
+    """Windows: (CPU seconds of the process behind handle, busy and total CPU seconds of the machine); else None."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    k, t = ctypes.WinDLL("kernel32"), [ctypes.c_ulonglong() for _ in range(7)]
+    k.GetSystemTimes(*map(ctypes.byref, t[:3]))  # idle, kernel (idle included), user
+    if handle is not None:
+        k.GetProcessTimes(ctypes.c_void_p(int(handle)), *map(ctypes.byref, t[3:]))
+    total = t[1].value + t[2].value
+    return (t[5].value + t[6].value) / 1e7, (total - t[0].value) / 1e7, total / 1e7
+
+
+def starved(before, after, seconds):
+    """What to add to a timeout message: emulators run at idle priority, so on a busy machine a good run stands still."""
+    if not before or not after:
+        return ""
+    busy = 100 * (after[1] - before[1]) / max(after[2] - before[2], 0.01)
+    text = f"; the emulator got {after[0]:.0f} s of CPU in {seconds:.0f} s, the machine was {busy:.0f}% busy"
+    if after[0] < seconds / 5 and busy >= 80:
+        text += ": probably starved by other programs. Rerun when they are done before you change the ROM or route"
+    return text
+
+
 def cap_cpu(pid, pct=None):
     """Windows: when env EMU_CPU_CAP=1..99 (or pct) is set, assign pid to a shared job object with a hard CPU rate
     cap so parallel headless emulators cannot exceed that percentage of total host CPU. Call BEFORE kill_with_us so
@@ -739,7 +763,7 @@ def run(a):
     slot = emu_slot()  # before t0: time queued for a slot is not the emulator's --timeout
     t0 = time.time()
     stdout = ""
-    extra = {"creationflags": LOW_PRIORITY}
+    extra, hungry = {"creationflags": LOW_PRIORITY}, ""
     if os.name == "nt" and not a.show:  # open the emulator window minimized without stealing focus (no popups)
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -751,6 +775,7 @@ def run(a):
                                  errors="replace", cwd=cwd, **extra)  # stderr=DEVNULL made runs ~4x slower
             cap_cpu(p.pid, cap)
             kill_with_us(p.pid)
+            began, cpu = time.time(), cpu_times()
             print(f"emulator pid {p.pid} (to stop only this run: taskkill /T /F /PID {p.pid})", flush=True)
             try:
                 stdout, rc = wait(p, a.timeout + 30, out, getattr(a, "stall", None))
@@ -758,6 +783,8 @@ def run(a):
                 kill_tree(p)
                 p.communicate()
                 rc = 124
+            if rc:
+                hungry = starved(cpu, cpu and cpu_times(p._handle), time.time() - began)
             if rc != DLL_INIT_FAILED:
                 break
             print("emulator failed to start (0xC0000142: too many processes on this desktop): retrying in 10 s",
@@ -795,7 +822,7 @@ def run(a):
     print(f"exit {rc}  shots {len(shots)}  final {'yes' if os.path.exists(final) else 'NO'}  rom {os.path.basename(rom)}"
           f"  dir {out}")
     if rc == 124:
-        print("timeout: raise --timeout, shorten the route, or check the route reaches its end")
+        print("timeout: raise --timeout, shorten the route, or check the route reaches its end" + hungry)
     if rc == 0 and a.smoke:
         if not os.path.exists(final) or sheetmod.is_blank(sheetmod.read_png(final)):
             print("SMOKE FAIL: final frame is one flat colour (black screen / hang)")

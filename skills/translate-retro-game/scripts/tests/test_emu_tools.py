@@ -25,6 +25,12 @@ def png(path, rgb=(0, 0, 0), dot=None):
 
 
 class EmuTest(unittest.TestCase):
+    def test_timeout_message_names_a_starved_emulator(self):
+        self.assertIn("starved", emu.starved((0, 0, 0), (1, 95, 100), 60))
+        for hung in ((50, 95, 100), (1, 20, 100)):  # it had the CPU, or the machine was idle
+            self.assertNotIn("starved", emu.starved((0, 0, 0), hung, 60))
+        self.assertEqual(emu.starved(None, None, 60), "")
+
     def test_winpath(self):
         with patch.object(emu.os, "name", "nt"):
             self.assertEqual(emu.winpath("/c/Users/x.sfc"), "C:/Users/x.sfc")
