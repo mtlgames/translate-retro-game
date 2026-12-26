@@ -12,9 +12,10 @@ pick it up, fix it, and show a before/after without the user replaying anything.
 | PS2 | PCSX2 QA fork, qa-2 or later (`fetch_emu.py pcsx2-headless`; Windows; needs the PS2 BIOS) | Page Down | `card.ps2`, plus `rewind-card.ps2` (the card at the rewind state) |
 
 PSP is out: PPSSPP has no Lua. One capture core (`lua/humanqa_core.lua`) runs on every system, with one backend per
-emulator (`humanqa.lua` Mesen, `humanqa_pcsx.lua`, `humanqa_desmume.lua`, `humanqa_pcsx2.lua`). Replay is exact on all five systems (rewind
-state + recorded input give the reported frame bit for bit, including NDS touches; live keyboard sessions checked on
-PS1, NDS and PS2). The emulator pauses when its window loses focus, so the game waits while the user types the note.
+emulator (`humanqa.lua` Mesen, `humanqa_pcsx.lua`, `humanqa_desmume.lua`, `humanqa_pcsx2.lua`). Replay is exact on all
+five systems, PS2 videos aside (§PS2) (rewind state + recorded input give the reported frame bit for bit, including NDS
+touches; live keyboard sessions checked on PS1, NDS and PS2). The emulator pauses when its window loses focus, so the
+game waits while the user types the note.
 
 ## The Orca tab (start here when the user is in Orca)
 
@@ -97,6 +98,8 @@ pad. The window title shows the report key; there is no script window. What diff
 - **Memory card:** `--sav CARD.ps2`, else a new formatted card. A state replays only with the card of its moment (PCSX2
   pulls out any other card for a second, and the game notices), so each report has `rewind-card.ps2`; `repro`, `regress`
   and `play --report` use it. To replay by hand: `emu.py BUILD --state-in rewind.p2s --sav rewind-card.ps2 --route route.txt`.
+- **Videos:** a state doesn't resume a pre-rendered video on the exact frame (PCSX2's own limit, headless too), so a report
+  filed during one can replay a few frames off and `repro` says `drifted`: judge it by eye. Two replays still agree.
 - **Text:** the game's own code is in RAM, so pass `--ranges` or `--hook`. Without them a report has everything but the
   string names.
 

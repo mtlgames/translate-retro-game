@@ -681,5 +681,30 @@ class Capture(unittest.TestCase):
             self.assertTrue(re.search(r"humanqa ready", (out / "log.txt").read_text()))
 
 
+@unittest.skipUnless(os.environ.get("PCSX2_QA") and os.environ.get("PS2_GAME"),
+                     "set PCSX2_QA (pcsx2-headless.exe, qa-2 or later), PS2_GAME (a disc image) and PS2_BIOS")
+class PS2Capture(unittest.TestCase):  # not a game showing a video at frames 300-700: states resume those a few frames off
+    def test_a_played_report_replays_exactly(self):
+        exe, game, popen = os.environ["PCSX2_QA"], os.environ["PS2_GAME"], subprocess.Popen
+
+        def unfocused(cmd, *a, **k):  # the window opens behind the desktop: it must not wait for the focus
+            return popen([c for c in cmd if c != "--pause-unfocused"] if isinstance(cmd, list) else cmd, *a, **k)
+
+        with tempfile.TemporaryDirectory() as d:
+            quit_ = Path(d, "quit.lua")
+            quit_.write_text("L.on_frame(function(f) if f == 800 then pcsx2.quit(0) end end)\n")
+            with mock.patch.object(subprocess, "Popen", unfocused), \
+                    mock.patch.object(humanqa, "bring_to_front", lambda *a, **k: True):
+                humanqa.main(["--inbox", d, "play", game, "--emu", exe, "--no-prompt", "--hook", str(quit_),
+                              "--var", "REPORT_AT={[700]=true}"])
+            rd = humanqa.report_dir(d, 1)
+            for name in ("rewind.p2s", "now.p2s", humanqa.REWIND_CARD, "card.ps2", "route.txt"):
+                self.assertTrue(os.path.getsize(os.path.join(rd, name)), name)
+            rows = sheet.read_png(os.path.join(rd, "shot.png"))[3]
+            self.assertGreater(len({bytes(r) for r in rows}), 8, "a blank frame proves nothing: use another PS2_GAME")
+            humanqa.main(["--inbox", d, "repro", "1", "--emu", exe])
+            self.assertEqual(humanqa.load_report(d, 1)["repros"][-1]["verdict"], "exact")
+
+
 if __name__ == "__main__":
     unittest.main()
