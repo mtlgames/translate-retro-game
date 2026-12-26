@@ -208,8 +208,8 @@ class ScenesTest(unittest.TestCase):
                 with patch.object(scenes, "emu_run", run), patch("builtins.print") as pr:
                     self.assertEqual(scenes.main(["regen", tsv, "--rom", rom, "--warp", warp, "--out", out, *extra]), 0)
                 return sorted(seen), "\n".join(" ".join(map(str, c.args)) for c in pr.call_args_list)
-            ran, text = regen("a\t1=1\n")
-            self.assertEqual(ran, [("a", False)])
+            ran, text = regen("a\t1=1\n", "--debugger")
+            self.assertEqual(ran, [("a", True)])
             self.assertNotIn("SAME PICTURE", text)
             ran, text = regen("a\t1=1\nb\t1=1\n", "--resume")  # the killed run's a is kept
             self.assertEqual(ran, [("b", False)])

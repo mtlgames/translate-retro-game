@@ -1,7 +1,7 @@
 """Regenerate the savestate library from the scene list, each state proven by a RAM flag; boot-check edited saves.
 
     python scene_states.py regen SCENES.tsv --rom BUILT --warp tools/debug/warp.lua --out work/states [--jobs N] [--resume]
-                     [--frames 1800] [--var GOD=1].. [--sav-cases "work/saves/stress_*.srm" [--sav-route STR]
+                     [--frames 1800] [--debugger] [--var GOD=1].. [--sav-cases "work/saves/stress_*.srm" [--sav-route STR]
                      [--sav-flag ADDR=VAL]]
 
 SCENES.tsv: "scene<TAB>addr=val" per line, both hex (7E1F80=03; "#" comments): the RAM byte that equals val once the scene is reached
@@ -97,7 +97,7 @@ def regen(a, ext, row):
     state = os.path.join(out, f"{name}.{ext}")
     rc, text = emu_run(a.rom, out, "--script", a.warp, "--var", f"SCENE={emu.lua_value(name)}",
                        "--var", f"SCENE_FLAG={addr}", "--var", f"SCENE_VAL={val}", "--frames", str(frames or a.frames),
-                       "--state-out", state, "--smoke", *[x for v in a.var or [] for x in ("--var", v)])
+                       "--state-out", state, "--smoke", *(["--debugger"] if a.debugger else []), *[x for v in a.var or [] for x in ("--var", v)])
     miss = why(rc, text, out) or (None if os.path.exists(state) else "no state written")
     if miss:
         return f"{name}: {miss} ({out})"
@@ -121,6 +121,7 @@ def same_picture(out, rows):
 def sav_case(a, path):
     out = os.path.join(a.out, "_sav", os.path.splitext(os.path.basename(path))[0])
     args = ["--sav", path, "--smoke"] + (["--route-str", a.sav_route] if a.sav_route else ["--frames", str(a.frames)])
+    args += ["--debugger"] if a.debugger else []
     if a.sav_flag:
         addr, val = flag(a.sav_flag)
         args += ["--script", a.warp, "--var", f"SCENE_FLAG={addr}", "--var", f"SCENE_VAL={val}"]
@@ -139,6 +140,8 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=1, help="parallel emu.py runs (stock DeSmuME: 1)")
     ap.add_argument("--frames", type=int, default=1800, help="frames per run for scenes without their own; the state is saved at the last one")
     ap.add_argument("--var", action="append", help="NAME=LUA passed to every run (GOD=1, NOENC=1, FAST=1)")
+    ap.add_argument("--debugger", action="store_true",
+                    help="pass --debugger to emu.py: a warp script with L.on_exec needs it on PS1, and on NDS to miss no call")
     ap.add_argument("--resume", action="store_true",
                     help="skip scenes already proven with this --rom, --warp and scene row (a killed run goes on where it died)")
     ap.add_argument("--sav-cases", help="glob of edited saves to boot-check")
