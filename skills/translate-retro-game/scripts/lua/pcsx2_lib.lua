@@ -19,6 +19,7 @@ local function outpath(p)
 end
 
 function L.shot(name)
+  name = name:gsub("%.png$", "") .. ".png"
   if not pcsx2.screenshot(outpath(name)) then
     error("can't write " .. outpath(name), 0)
   end

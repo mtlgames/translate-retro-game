@@ -24,6 +24,7 @@ function L.read_file(path) local f = assert(io.open(path, "rb")); local d = f:re
 -- The frame the PPU just finished, as raw ARGB (.mraw; emu.py writes the PNG). takeScreenshot reads the video
 -- decoder's async copy, a frame early or late at random, so two identical runs gave different shots.
 function L.shot(name)
+  name = name:gsub("%.png$", "") .. ".png"
   local b, sz = emu.getScreenBuffer(), emu.getScreenSize()
   local parts = { string.pack("<I2I2", sz.width, sz.height) }
   for i = 1, #b, 1024 do

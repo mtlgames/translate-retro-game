@@ -542,8 +542,11 @@ assert(registered == 1 and hits == 11)
 local order = ""
 emu.redraw = function() order = order .. "r" end
 gui.gdscreenshot = function() order = order .. "s"; return "" end
-L.shot("x.png")
-assert(order == "rs", "redraw before every shot, or early shots are stale grey frames: " .. order)
+local shot; local open = io.open
+io.open = function(p, m) shot = p; return open(p, m) end
+L.shot("x")  -- no extension: still a picture emu.py converts, not a file sheet.py skips
+io.open = open
+assert(order == "rs" and shot:match("x%.gd$"), "redraw before every shot, or early shots are stale grey frames: " .. order)
 os.exit = function(c) exitcode, exitframe = c, exitframe or L.frame end
 L.on_frame(function(n) if n == 2 then L.stop() end end)
 after(); after(); after()
