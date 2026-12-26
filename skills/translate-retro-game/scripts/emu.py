@@ -213,6 +213,9 @@ def mesen_run(exe, out):
     # frame at random (SnesPpu.cpp _skipRender): every frame must render for screenshots to repeat
     for system in ("Snes", "Gba"):
         cfg.setdefault(system, {})["DisableFrameSkipping"] = True
+    # Stock Mesen 2.2.1 mixes each GBA frame with the one before (LCD ghosting, on by default), but getScreenBuffer
+    # starts from an all-black "one before": every shot came out at half brightness (maer)
+    cfg["Gba"]["BlendFrames"] = False
     # Mesen stops the script when one callback runs past ScriptTimeout s (default 1): under a parallel tour that
     # killed about 1 scene in 30 (Hachiemon), with no fault in the scene
     cfg.setdefault("Debug", {}).setdefault("ScriptWindow", {})["ScriptTimeout"] = 30

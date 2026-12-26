@@ -182,6 +182,7 @@ class Gotchas(unittest.TestCase):
             self.assertEqual(cfg["Preferences"]["SaveDataFolder"], saves2)
             self.assertEqual(cfg["Snes"]["RamPowerOnState"], "AllZeros")  # random WRAM made one route diverge per run
             self.assertTrue(cfg["Snes"]["DisableFrameSkipping"] and cfg["Gba"]["DisableFrameSkipping"])  # skipped frames made shots repeat a stale frame
+            self.assertIs(cfg["Gba"]["BlendFrames"], False)  # maer: every GBA shot at half brightness
             self.assertGreater(cfg["Debug"]["ScriptWindow"]["ScriptTimeout"], 1)  # Hachiemon: 1 s killed tour scenes
             self.assertEqual(Path(private).read_bytes(), b"fixture")
             # Each kept runtime holds a hard link to Mesen.exe; NTFS stops at 1024, then every run is a full copy
