@@ -383,13 +383,16 @@ def verdict(report, out, polish=None):
     """Reviewer report -> verdict file (and its Minor findings -> the polish file); see the module doc."""
     text = open(report, encoding="utf-8-sig").read()
     rows = [line.strip() for line in text.splitlines() if re.match(r"\S+\t(ok|issue|fixed)\t", line.strip() + "\t")]
-    sections, cur = {}, None
+    sections, cur, cur_name, none = {}, None, "", set()
     for line in text.splitlines():
         if h := re.match(r"#{2,4}\s*(\w+)", line):
-            cur = sections.setdefault(h[1].lower(), [])
+            cur_name = h[1].lower()
+            cur = sections.setdefault(cur_name, [])
         elif cur is not None and line.strip():
             item = re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", line).strip()
-            if not re.fullmatch(r"(?i)\(?(none|n/a|-)\.?\)?", item):
+            if not cur and re.match(r"(?i)[\W_]*none\b(?! of\b| but\b)", item):
+                none.add(cur_name)  # "None. All callbacks hold:" and the praise under it is an empty section
+            elif not re.fullmatch(r"(?i)\(?(none|n/a|-)\.?\)?", item):
                 cur.append(item)
     if not rows:
         said = re.sub(r"[`*]", "", (sections.get("assessment") or [""])[0])
@@ -398,7 +401,7 @@ def verdict(report, out, polish=None):
             print(f"{report}: no ### Assessment starting with ok/issue (or Approved/Needs fixes); nothing written")
             return 1
         v = "ok" if m[1].lower() in ("ok", "approved") else "issue"
-        if sections.get("critical") or sections.get("important"):
+        if any(sections.get(k) and k not in none for k in ("critical", "important")):
             v = "issue"
         rows = [f"{os.path.splitext(os.path.basename(out))[0]}\t{v}\t{m[2].strip()}"]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
