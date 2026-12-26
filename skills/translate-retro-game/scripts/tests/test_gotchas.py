@@ -321,6 +321,20 @@ class Gotchas(unittest.TestCase):
         self.assertEqual(new[0x15E:0x160], o[0x15E:0x160])
         self.assertEqual(_common.crc16(new[:0x15E]), struct.unpack_from("<H", o, 0x15E)[0])
 
+    def test_nds_empty_file_sharing_an_offset_and_zero_padding_rebuild_identical(self):
+        ndspy_rom = __import__("pytest").importorskip("ndspy.rom")
+        from ndspy import _common
+        import ndsrom
+        r = ndspy_rom.NintendoDSRom(); r.files = [b"", b"x" * 5, b"y" * 7]
+        o = bytearray(r.save())
+        fat = struct.unpack_from("<I", o, 0x48)[0]
+        (one, one_end), (two, end) = (struct.unpack_from("<II", o, fat + 8 * i) for i in (1, 2))
+        struct.pack_into("<II", o, fat, one, one)  # file 0 is empty and starts where file 1 does
+        o[one_end:two] = bytes(two - one_end)
+        del o[end:]; struct.pack_into("<I", o, 0x80, end); o[0x1000:0x1004] = bytes(4)
+        struct.pack_into("<H", o, 0x15E, _common.crc16(o[:0x15E])); o = bytes(o + bytes(0x100000 - len(o)))
+        self.assertEqual(ndsrom.save(ndspy_rom.NintendoDSRom(o), o), o)
+
     def test_iso_no_args_prints_usage(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / "iso9660.py")], capture_output=True)
         self.assertNotEqual(result.returncode, 0)
