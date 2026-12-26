@@ -335,6 +335,14 @@ class Gotchas(unittest.TestCase):
         struct.pack_into("<H", o, 0x15E, _common.crc16(o[:0x15E])); o = bytes(o + bytes(0x100000 - len(o)))
         self.assertEqual(ndsrom.save(ndspy_rom.NintendoDSRom(o), o), o)
 
+    def test_snes_checksum_counts_a_mirrored_tail(self):
+        import bps
+        for sizes, times in (((8,), (1,)), ((8, 2), (1, 4)), ((8, 4), (1, 2)), ((16, 8, 4), (1, 1, 2))):
+            rom = b"".join(bytes([i + 1]) * (n * 131072 - 1) + b"\0" for i, n in enumerate(sizes))
+            want = sum((i + 1) * (n * 131072 - 1) * t for i, (n, t) in enumerate(zip(sizes, times)))
+            want += 2 * 255 - 4  # the four header bytes sum to 510
+            self.assertEqual(bps.snes_checksum(rom)[1], want & 0xFFFF, sizes)
+
     def test_iso_no_args_prints_usage(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / "iso9660.py")], capture_output=True)
         self.assertNotEqual(result.returncode, 0)

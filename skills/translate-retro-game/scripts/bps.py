@@ -159,11 +159,15 @@ def apply(src, p):
 
 def snes_checksum(rom):
     """Recompute the header checksum. Picks LoROM/HiROM by which header has a sane map-mode byte.
-    ponytail: plain sum, correct for power-of-two sizes; 3/6 MB ROMs need the mirrored-sum rule."""
+    A ROM past a power of two (10, 12, 20, 24 Mbit) counts its tail as often as it mirrors into the next one."""
     rom = bytearray(rom)
     base = 0xFFB0 if len(rom) > 0xFFFF and (rom[0xFFD5] & 0xEF) in (0x21, 0x25, 0x31, 0x35) else 0x7FB0
     rom[base + 0x2C:base + 0x30] = b"\xff\xff\x00\x00"
-    total = sum(rom) & 0xFFFF
+    def mirrored(part):
+        top = 1 << (len(part).bit_length() - 1)
+        tail = len(part) - top
+        return sum(part[:top]) + (mirrored(part[top:]) * (top >> (tail - 1).bit_length()) if tail else 0)
+    total = mirrored(rom) & 0xFFFF
     rom[base + 0x2C:base + 0x30] = (total ^ 0xFFFF).to_bytes(2, "little") + total.to_bytes(2, "little")
     return bytes(rom), total
 
