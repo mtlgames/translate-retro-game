@@ -89,9 +89,11 @@ def why(rc, text, out, want_flag=True):
 def regen(a, ext, row):
     name, addr, val, frames = row
     done = os.path.join(a.out, f"{name}.{ext}")
-    if a.resume and os.path.exists(done) and os.path.getmtime(done) >= os.path.getmtime(a.rom):
-        return None  # made from this build by a run that was killed later
     out = os.path.join(a.out, "_run", name)
+    stamp = os.path.join(out, "scene.txt")  # the row it was proven with
+    if (a.resume and os.path.exists(done) and os.path.getmtime(done) >= max(map(os.path.getmtime, (a.rom, a.warp)))
+            and os.path.exists(stamp) and open(stamp, encoding="utf-8").read() == repr(row)):
+        return None  # made from this build, warp script and row by a run that was killed later
     state = os.path.join(out, f"{name}.{ext}")
     rc, text = emu_run(a.rom, out, "--script", a.warp, "--var", f"SCENE={emu.lua_value(name)}",
                        "--var", f"SCENE_FLAG={addr}", "--var", f"SCENE_VAL={val}", "--frames", str(frames or a.frames),
@@ -101,6 +103,19 @@ def regen(a, ext, row):
         return f"{name}: {miss} ({out})"
     shutil.move(state, os.path.join(a.out, f"{name}.{ext}"))
     shutil.copy(os.path.join(out, "final.png"), os.path.join(a.out, f"{name}.png"))
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(repr(row))
+
+
+def same_picture(out, rows):
+    """Groups of scenes whose proof shots are identical: often a flag that was already true on an earlier screen."""
+    by = {}
+    for name, *_ in rows:
+        p = os.path.join(out, f"{name}.png")
+        if os.path.exists(p):
+            with open(p, "rb") as f:
+                by.setdefault(f.read(), []).append(name)
+    return [g for g in by.values() if len(g) > 1]
 
 
 def sav_case(a, path):
@@ -125,7 +140,7 @@ def main(argv=None):
     ap.add_argument("--frames", type=int, default=1800, help="frames per run for scenes without their own; the state is saved at the last one")
     ap.add_argument("--var", action="append", help="NAME=LUA passed to every run (GOD=1, NOENC=1, FAST=1)")
     ap.add_argument("--resume", action="store_true",
-                    help="skip scenes whose state in --out is newer than --rom (a killed run goes on where it died)")
+                    help="skip scenes already proven with this --rom, --warp and scene row (a killed run goes on where it died)")
     ap.add_argument("--sav-cases", help="glob of edited saves to boot-check")
     ap.add_argument("--sav-route", help="route that loads the save in game (title > Continue > slot)")
     ap.add_argument("--sav-flag", help="ADDR=VAL that holds once the loaded save reaches the field")
@@ -148,6 +163,8 @@ def main(argv=None):
           + (f", {len(saves)} saves" if saves else ""))
     for m in misses:
         print("MISS", m)
+    for g in same_picture(a.out, rows):
+        print("SAME PICTURE", *g, "- open one: is it the right screen for each?")
     return 1 if misses else 0
 
 
