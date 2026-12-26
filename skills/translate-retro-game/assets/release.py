@@ -133,8 +133,9 @@ def make_patch(scripts, orig, built, out):
     else:  # -B: by default xdelta only matches within 64 MB, and a disc patch came out 994 MB instead of 8 MB
         # -W, -I: one big target window and no cap on matches, or blocks the original holds elsewhere go in the patch and
         # patchaudit.py refuses it. -C (coarser index) halves the memory of a disc: 2.6 GB instead of 5.6 GB for 547 MB.
+        # -A=: no header, which otherwise names both files with their full local path, user name included
         size = max(orig.stat().st_size, 1 << 20)
-        cmd = [xdelta(), "-f", "-e", "-9", "-B", str(size), "-W", str(min(size, 1 << 26)), "-I", "0",
+        cmd = [xdelta(), "-f", "-e", "-9", "-A=", "-B", str(size), "-W", str(min(size, 1 << 26)), "-I", "0",
                *(["-C", "16,8,4,128,16,64,128"] if size > 400 << 20 else []), "-s", str(orig), str(built), str(out)]
     return subprocess.run(cmd, cwd=ROOT).returncode and "patch tool failed"
 
