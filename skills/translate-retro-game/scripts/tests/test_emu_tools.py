@@ -142,6 +142,31 @@ class PlayTest(unittest.TestCase):
             r = subprocess.run(play_py + ["--route"], capture_output=True, text=True, check=True)
             self.assertEqual(r.stdout.strip(), "60 -;6 a;10 -")
 
+    def test_ruler_keeps_shot_pixels_and_marks_touches(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "rom.txt"), "w").write("game.nds")
+            black = 256, 384, 3, [bytes(256 * 3)] * 384
+            shot = os.path.join(d, "0000.png")
+            sheet.sheet([sheet.zoom(black, 2)], 1, shot)  # as play.py writes a step
+            before = open(shot, "rb").read()
+            r = play.route(["T100,500*30", "a"], 20, 60)
+            open(os.path.join(d, "log.tsv"), "w", encoding="utf-8").write(f"0000\tT100,500*30 a\t{r}\n")
+            cmd = [sys.executable, "-X", "utf8", os.path.join(SCRIPTS, "play.py"), d, "--ruler"]
+            out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(os.path.basename(out), "0000.ruler.png")
+            self.assertEqual(open(shot, "rb").read(), before)
+            self.assertEqual(play.last_step(d), 0)  # the ruler image is not a step
+            (w, h, _, old), (W, H, _, new) = sheet.read_png(shot), sheet.read_png(out)
+            self.assertTrue(W > w and H > h)
+            self.assertEqual([r[:w * 3] for r in new[:384]], old[:384])  # top screen untouched, nothing shifted
+            crossed = {(x, y) for y in range(H) for x in range(W) if new[y][x * 3:x * 3 + 3] == b"\xff\x00\xff"}
+            crossed -= {(x, y) for x, y in crossed if x < w and y < h and old[y][x * 3:x * 3 + 3] == b"\xff\x00\xff"}
+            self.assertIn((101, 501), crossed)
+            self.assertEqual(play.touch("T101,501"), "t50,58")  # the pixel under the cross is the touch played
+            self.assertTrue(all(abs(x - 101) < 10 and abs(y - 501) < 10 for x, y in crossed))
+            open(os.path.join(d, "rom.txt"), "w").write("game.sfc")
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+
     def test_s9x_help(self):
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "s9x_state.py"), "--help"], capture_output=True)
         self.assertEqual(r.returncode, 0)

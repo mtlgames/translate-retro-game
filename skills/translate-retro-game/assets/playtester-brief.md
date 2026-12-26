@@ -27,7 +27,9 @@ calls as the command that makes it. Buttons per system: `play.py --help`.
 - Japanese PS1/PSP games usually confirm with circle, not cross; SNES RPGs often open the field menu with X or Y.
   Find the confirm and menu buttons on the first screens and write them in Notes.
 - NDS: tap with `T<X>,<Y>`, the pixel straight off the 512x768 shot (bottom screen is the lower half); hold with
-  `"T80,724*30"`.
+  `"T80,724*30"`. Small or crowded targets, or a tap that did nothing: `play.py SESSION --ruler` draws the last
+  shot with a `T` coordinate grid and a magenta cross where that step's taps landed (plays nothing); with a tap,
+  `--ruler` plays it and draws both.
 - One to four presses per call. Batch presses only on a screen you understand (the 3rd item in a known menu); on a
   new screen, press once and look.
 - Typed text: if a box is still filling, call again with `--wait 60`. A press while text types often completes

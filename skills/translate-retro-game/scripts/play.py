@@ -3,6 +3,7 @@
     python play.py SESSION --rom ROM [--sav FILE] [--bios FILE] [--script X.lua --var N=V] [--wait 600]   new session
     python play.py SESSION a down a "right*40" "a+b" [--gap 20] [--wait 60]
     python play.py SESSION --wait 300                             no presses: just wait
+    python play.py SESSION --ruler                                NDS: touch rulers on the last shot, plays nothing
     python play.py SESSION --back N                               undo the last N steps
     python play.py SESSION --export REPORT.md [--bugs docs/bugs.md] [--to DIR]   file the playtester's report
     python play.py SESSION --route [N]                            the presses of steps 0..N as one emu.py --route-str
@@ -22,6 +23,9 @@ PSP: SESSION/memstick is the session's own memstick: empty (a new console) unles
 SESSION holds rom.txt, NNNN.<state>, NNNN.png and log.tsv (step, presses), so a report can cite steps.
 --every N also shoots every N frames during the step and prints contact sheets of 12 frames each first
 (typed text, fades), each path followed by its frame numbers; no frame is dropped.
+--ruler (NDS) writes NNNN.ruler.png beside the step's shot and prints it first: same pixels, plus a grid and rulers
+in T<x>,<y> coordinates on the bottom screen and a magenta cross where each touch of that step landed. With presses
+or --wait it plays the step as usual; alone it only draws the last one.
 --export appends the report's "- [ ] step NNNN - ..." lines to --bugs under a dated heading (ROM sha1, evidence
 dir) and copies the cited steps' shots, sheets and states to --to (default work/playtest/<session name>, or
 work/playtest/<session name>-bugs when the session itself lives there). Ranges
@@ -49,6 +53,63 @@ def touch(btn):
     if not (0 <= x < 256 and 0 <= y < 192):
         sys.exit(f"{btn}: not on the bottom screen of the shot (x 0-511, y 384-767)")
     return f"t{x},{y}"
+
+
+DIGITS = dict(zip("0123456789", ("75557", "26227", "71747", "71717", "55711",  # 3x5 font: one octal digit per row
+                                 "74717", "74757", "71111", "75757", "75717")))
+
+
+def ruler(shot, touches, out):
+    """The NDS step shot with T<x>,<y> rulers right of and below the bottom screen, a grid over it and a cross per
+    touch (bottom-screen coords). Margins only on the right and bottom: a pixel is the same T<x>,<y> as in the shot."""
+    w, h, _, rows = sheet.rgb(sheet.read_png(shot))
+    W, H = w + 44, h + 20
+    px = [bytearray(r + b"\x20" * (3 * (W - w))) for r in rows] + [bytearray(b"\x20" * (3 * W)) for _ in range(H - h)]
+
+    def dot(x, y, c):
+        if 0 <= x < W and 0 <= y < H:
+            px[y][x * 3:x * 3 + 3] = c
+
+    def number(x, y, n):
+        for i, ch in enumerate(str(n)):
+            for r, bits in enumerate(DIGITS[ch]):
+                for c in range(3):
+                    if int(bits) >> (2 - c) & 1:
+                        for k in range(4):
+                            dot(x + i * 8 + c * 2 + k % 2, y + r * 2 + k // 2, b"\xff\xff\xff")
+
+    grid = b"\x00\xff\xff"
+    for x in range(0, 512, 16):
+        for y in range(h, h + (6 if x % 64 == 0 else 3)):
+            dot(x, y, grid)
+        if x % 64 == 0:
+            number(x, h + 8, x)
+            for y in range(384, h, 8):  # dotted: the text under it stays readable
+                dot(x, y, grid)
+    for y in range(384, 768, 16):
+        for x in range(w, w + (6 if y % 64 == 0 else 3)):
+            dot(x, y, grid)
+        if y % 64 == 0:
+            number(w + 10, y, y)
+            for x in range(0, w, 8):
+                dot(x, y, grid)
+    for tx, ty in touches:
+        cx, cy = 1 + tx * 2, 385 + ty * 2  # sheet() puts a 1 px frame around the x2 shot
+        for d in range(-8, 9):
+            for t in (0, 1):
+                dot(cx + d, cy + t, b"\xff\x00\xff")
+                dot(cx + t, cy + d, b"\xff\x00\xff")
+    sheet.write_png(out, W, H, [bytes(r) for r in px])
+
+
+def step_ruler(sess, n):
+    """Write NNNN.ruler.png for step n, touches from its log.tsv row; returns the path."""
+    rows = [ln.split("\t") for ln in open(os.path.join(sess, "log.tsv"), encoding="utf-8").read().splitlines()]
+    played = next(r[2] for r in rows if int(r[0]) == n)
+    out = os.path.join(sess, f"{n:04d}.ruler.png")
+    ruler(os.path.join(sess, f"{n:04d}.png"),
+          [(int(x), int(y)) for x, y in re.findall(r"\bt(\d+),(\d+)", played)], out)
+    return os.path.normpath(out)
 
 
 def state_ext(rom):
@@ -119,6 +180,7 @@ def main():
     ap.add_argument("--wait", type=int)
     ap.add_argument("--every", type=int, default=0)
     ap.add_argument("--back", type=int, default=0)
+    ap.add_argument("--ruler", action="store_true", help="NDS: also write NNNN.ruler.png, the shot with touch rulers")
     ap.add_argument("--export", metavar="REPORT")
     ap.add_argument("--bugs", default=os.path.join("docs", "bugs.md"))
     ap.add_argument("--to")
@@ -140,6 +202,8 @@ def main():
     rom = open(os.path.join(sess, "rom.txt")).read().strip()
     ext = state_ext(rom)
     n = last_step(sess)
+    if a.ruler and ext != "dst":
+        sys.exit("--ruler: NDS sessions only (no touch screen)")
 
     if a.export:
         to = a.to or os.path.join("work", "playtest", os.path.basename(os.path.normpath(sess)))
@@ -162,6 +226,10 @@ def main():
         rows = open(log, encoding="utf-8").read().splitlines()
         open(log, "w", encoding="utf-8").write("".join(r + "\n" for r in rows if int(r.split("\t")[0]) <= n))
         print(os.path.normpath(os.path.join(sess, f"{n:04d}.png")))
+        return
+
+    if a.ruler and n >= 0 and not a.presses and a.wait is None:
+        print(step_ruler(sess, n))
         return
 
     new = n + 1
@@ -216,6 +284,8 @@ def main():
             # x2 tiles only up to 320 px: 3 wider ones at x2 get downscaled by the reader anyway
             sheet.sheet([sheet.zoom(sheet.read_png(f), 2 if img[0] <= 320 else 1) for f in part], 3, path)
             print(os.path.normpath(path), " ".join(os.path.basename(f)[:-4] for f in part))
+    if a.ruler:
+        print(step_ruler(sess, new))
     print(os.path.normpath(png))  # last line: the step's own shot, also with --every
 
 
