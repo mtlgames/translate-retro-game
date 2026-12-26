@@ -82,6 +82,20 @@ class SetupDoctor(Base):
         tsv = s["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
         self.assertEqual(tsv, f'python "{SKILL.as_posix()}/scripts/hooks/tsv_cols.py"')
 
+        # source the skill says to commit; three projects' zip README and two hooks' asm were never committed
+        ignored = subprocess.run(["git", "-C", str(self.repo), "check-ignore", "docs/release/README.md", "tools/asm/x.asm",
+                                  "tools/emu-config/s.json", "release/x.zip", "tools/mesen/a.exe"], capture_output=True, text=True)
+        self.assertEqual(ignored.stdout.split(), ["release/x.zip", "tools/mesen/a.exe"])
+
+        # status.json checks run from any shell through tools/skill.py, with the script's own exit code
+        (self.repo / "tools").mkdir(exist_ok=True)
+        shutil.copy(SKILL / "assets/skill.py", self.repo / "tools/skill.py")
+        self.assertNotIn("$SKILL", (SKILL / "assets/status.json").read_text(encoding="utf-8"))
+        for args, want in ("qa_gate.py --selftest", 0), ("qa_gate.py check no.tsv no", 1), ("nosuch.py", 2):
+            rc = subprocess.run(f"{sys.executable} tools/skill.py {args}", shell=True, cwd=self.repo, capture_output=True,
+                                env={**os.environ, "TRANSLATE_SKILL": str(SKILL)}).returncode
+            self.assertEqual(rc, want, args)
+
         # a check run without --check keeps the repo's CHECK
         quiet(setup_repo.setup, self.repo)
         self.assertIn("pytest -q tests'", (self.repo / "tools/hooks/pre-commit").read_text())

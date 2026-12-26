@@ -5,7 +5,7 @@
     {
       "phase": 0,
       "name": "Setup",
-      "check": "python -X utf8 \"$SKILL/scripts/doctor.py\" . --guard --smoke \"<smoke command>\"",
+      "check": "python tools/skill.py doctor.py . --guard --smoke \"<smoke command>\"",
       "passes": false
     },
     {
@@ -17,7 +17,7 @@
     {
       "phase": 2,
       "name": "Debug tool",
-      "check": "python -X utf8 \"$SKILL/scripts/scene_states.py\" regen tools/debug/scenes.tsv <args>",
+      "check": "python tools/skill.py scene_states.py regen tools/debug/scenes.tsv <args>",
       "passes": false
     },
     {
@@ -35,7 +35,7 @@
     {
       "phase": 5,
       "name": "Engine spike and marker build",
-      "check": "python -X utf8 \"$SKILL/scripts/boxes.py\" <args>",
+      "check": "python tools/skill.py boxes.py <args>",
       "passes": false
     },
     {
@@ -53,7 +53,7 @@
     {
       "phase": 8,
       "name": "QA in the emulator",
-      "check": "python -X utf8 \"$SKILL/scripts/qa_gate.py\" check work/qa/manifest.tsv work/qa/verdicts",
+      "check": "python tools/skill.py qa_gate.py check work/qa/manifest.tsv work/qa/verdicts",
       "passes": false
     },
     {
