@@ -22,7 +22,8 @@ Repo scripts read it from `tools/skill.py` (`from skill import SKILL`; `python t
 - **Exit codes gate.** Run tests (and `emu.py`) on their own and read the result before committing: `pytest | tail && git commit` commits on failure. The guard blocks that pattern.
 - **Boot it yourself before the user plays it:** every build you hand over passes `emu.py --smoke`.
 - **Cold boot after code, font or graphics changes.** Savestates carry the old code and VRAM, so they hide both fixes and bugs.
-- **Close your emulator before building** (some keep the image locked). Stop your own run by the PID `emu.py` prints: other agents' emulators may share the machine.
+- **Close your emulator before building** (some keep the image locked).
+- **Stop only processes you started, by the exact PID recorded at launch** (`emu.py` prints it), never by name or command-line match: other agents share the machine, and one stop script whose filter came out empty force-killed 120 processes, four game runs among them.
 - **Fresh context at every phase end.** A long thread is re-read on every call. When a phase meets its done-when (or context passes ~150k), update `docs/status.md` and `docs/status.json`, commit, and tell the user to run `/clear` (a new session elsewhere); you can't clear your own context. A **dispatched worker** does the same at ~150k, then hands back with what's left (Orca: `worker_done --outcome failed`, body starting `context limit, resume from docs/status.md`). Read only the screenshot for the bug in hand; send sets of sheets to read-only subagents in chunks. In a pre-approved single-session run, don't stop: keep `status.md` current so any reset resumes cleanly (the `SessionStart` hook points the next turn at it).
 - **Promote any helper you use twice** into the repo's `tools/` and commit it. Temp dirs die with the session.
 - **Freeze tools while translator agents run.** Editing the wrap code mid-run broke three agents.
