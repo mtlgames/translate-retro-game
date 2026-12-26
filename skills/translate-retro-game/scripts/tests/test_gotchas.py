@@ -736,8 +736,10 @@ class ProjectGotchasDec2026(unittest.TestCase):
             p.write_bytes(b"\0" * 16)
             self.assertEqual(disasm.load(str(p), 0x80100000)[2], "mips")
             self.assertEqual(disasm.load(str(p), 0x02000000)[2], "arm")
-            p.write_bytes(b"\x7fELF".ljust(18, b"\0") + b"\x08\x00")   # a decrypted PSP EBOOT
-            self.assertEqual(disasm.load(str(p), 0x08804000)[2], "mips")
+            for flags, arch in ((0x10A23001, "mips"), (0x20924001, "mips64")):  # a decrypted PSP EBOOT, a PS2 EE ELF
+                p.write_bytes(b"\x7fELF\x01\x01\x01".ljust(16, b"\0")  # 32-bit little-endian, no program headers
+                              + struct.pack("<HHIIIIIHHHHHH", 2, 8, 1, 0, 0, 0, flags, 52, 32, 0, 40, 0, 0))
+                self.assertEqual(disasm.load(str(p), 0x08804000)[2], arch)
 
 
 if __name__ == "__main__":

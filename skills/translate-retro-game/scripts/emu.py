@@ -497,13 +497,11 @@ def _cue_bin(path):
 def is_ps2(path):
     """A PS2 CD (.cue/.bin Mode2/2352) or DVD (.iso 2048): ISO9660 SYSTEM.CNF contains BOOT2 =."""
     low = path.lower()
-    if low.endswith(".cue"):
-        path = _cue_bin(path)
-        if not os.path.isfile(path):
-            return False
-    elif not low.endswith((".bin", ".iso")):
+    if not low.endswith((".cue", ".bin", ".iso")):
         return False
     try:
+        if low.endswith(".cue"):
+            path = _cue_bin(path)
         with open(path, "rb") as f:
             # Detect 2048-byte vs 2352-byte Mode2/Form1 sectors via PVD at LBA 16
             f.seek(16 * 2048)
