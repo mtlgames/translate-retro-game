@@ -213,6 +213,9 @@ class Release(Base):
         (self.repo / "docs/polish.md").write_text("- [x] done\n- [ ] title logo\n")
         self.assertIn("stopped at polish: 1 unticked", self.release("--version", "2.0", "--skip-tour")[0])
         (self.repo / "docs/polish.md").write_text("- [x] done\n")
+        (self.repo / "docs/bugs.md").write_text("- [ ] step 12 - text - wrong item\n")
+        self.assertIn("1 unticked in docs/bugs.md", self.release("--version", "2.0", "--skip-tour")[0])
+        (self.repo / "docs/bugs.md").write_text("- [x] step 12 - text - wrong item - waived: poke\n")
         (self.repo / "README.md").write_text("# <Game title>\n")
         self.assertIn("stopped at readme: README.md still has template placeholders: <Game title>",
                       self.release("--version", "2.0", "--skip-tour")[0])

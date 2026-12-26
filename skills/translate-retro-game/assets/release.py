@@ -3,7 +3,7 @@
     python -X utf8 tools/release.py --version 1.0 [--force] [--skip-tour]
 
 Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/qa/**/manifest.tsv, 4 page
-screenshots committed in docs/screenshots/, textcover, boxes, docs/polish.md all ticked, README.md filled in, debug off,
+screenshots committed in docs/screenshots/, textcover, boxes, docs/polish.md and docs/bugs.md all ticked, README.md filled in, debug off,
 patch, re-apply to the clean original, patchaudit (no original data in the patch), zip (patch + README).
 Copied from the skill's assets/release.py: fill in the CONFIG section; the rest is shared.
 """
@@ -92,9 +92,11 @@ def pages(scripts):
     return page_shots(ROOT)
 
 def polish(_):
-    p = ROOT / "docs/polish.md"
-    left = re.findall(r"(?m)^\s*[-*]\s*\[ \].*$", p.read_text(encoding="utf-8")) if p.exists() else []
-    return left and f"{len(left)} unticked in docs/polish.md, first: {left[0].strip()}"
+    for name in ("docs/polish.md", "docs/bugs.md"):  # play.py --export files the playtester's bugs in the second
+        p = ROOT / name
+        left = re.findall(r"(?m)^\s*[-*]\s*\[ \].*$", p.read_text(encoding="utf-8")) if p.exists() else []
+        if left:
+            return f"{len(left)} unticked in {name}, first: {left[0].strip()}"
 
 
 def readme(scripts):
