@@ -494,6 +494,15 @@ def _cue_bin(path):
     return path
 
 
+def ps2_bios(path=None):
+    path = (path or os.environ.get("PS2_BIOS")
+            or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "ps2-*.bin")))), None)
+            or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "scph*000*.bin")))), None))
+    if not path:
+        sys.exit("PS2 BIOS not found: run scripts/fetch_emu.py ps2-bios, or pass --bios / env PS2_BIOS")
+    return os.path.abspath(path)
+
+
 def is_ps2(path):
     """A PS2 CD (.cue/.bin Mode2/2352) or DVD (.iso 2048): ISO9660 SYSTEM.CNF contains BOOT2 =."""
     low = path.lower()
@@ -700,18 +709,14 @@ def run(a):
         sav = os.path.join(out, "memcard1.mcd")
         shutil.copy(portable, sav)
     if system == "ps2":
-        bios = (a.bios or os.environ.get("PS2_BIOS")
-                or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "ps2-*.bin")))), None)
-                or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "scph*000*.bin")))), None))
-        if not bios:
-            sys.exit("PS2 BIOS not found: run scripts/fetch_emu.py ps2-bios, or pass --bios / env PS2_BIOS")
+        bios = ps2_bios(a.bios)
         opts = {"route": route, "frames": a.frames, "shot-every": a.shot_every, "shots": a.shots,
                 "state-in": a.state_in and os.path.abspath(a.state_in), "state-out": g.get("STATE_OUT"),
                 "state-every": a.state_every, "mash": a.mash, "mash-hold": g["MASH_HOLD"],
                 "mash-key": g["MASH_KEY"]} if native else {"lua": lua}
         if sav:
             opts["memcard"] = sav
-        cmd = [exe, rom, "--out", out, "--bios", os.path.abspath(bios), "--timeout", str(a.timeout)]
+        cmd = [exe, rom, "--out", out, "--bios", bios, "--timeout", str(a.timeout)]
         cmd += [x for k, v in opts.items() if v for x in (f"--{k}", str(v))]
         if os.environ.get("EMU_PS2_RENDERER") and not any(x.startswith("--renderer") for x in (a.emu_arg or [])):
             cmd += ["--renderer", os.environ["EMU_PS2_RENDERER"]]

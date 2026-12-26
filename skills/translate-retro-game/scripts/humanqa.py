@@ -25,15 +25,16 @@
 
 play: opens the emulator's window with lua/humanqa_core.lua and its backend running: SNES/GBA in MesenCE or Mesen2
 (lua/humanqa.lua), PS1 in PCSX-Redux (humanqa_pcsx.lua; also a "Report issue" button), NDS in the DeSmuME QA fork
-(humanqa_desmume.lua). PSP: PPSSPP has no Lua. On HOTKEY (default PageDown: emulators bind most F-keys) a small
-window shows the captured frame and asks what is wrong (typed, or Speak/F2 on Windows: offline dictation); Enter
-files it, Esc files it with no note, Discard drops it.
+(humanqa_desmume.lua), PS2 in the PCSX2 QA fork's --play window (humanqa_pcsx2.lua). PSP: PPSSPP has no Lua. On
+HOTKEY (default PageDown: emulators bind most F-keys) a small window shows the captured frame and asks what is wrong
+(typed, or Speak/F2 on Windows: offline dictation); Enter files it, Esc files it with no note, Discard drops it.
 Each report lands in INBOX/NNN/:
   shot.png      the frame at the press
-  now.EXT       savestate at the press;  rewind.EXT  one from 2-10 s earlier (EXT: mss, sstate, dst)
+  now.EXT       savestate at the press;  rewind.EXT  one from 2-10 s earlier (EXT: mss, sstate, dst, p2s)
   route.txt     inputs from rewind.EXT to the press: emu.py --state-in rewind.EXT --route route.txt replays it
-  sram.srm      the save at the press (save.sav GBA, card.mcd PS1, save.dsv NDS; works on any build, while a state
-                can hold the old build's text pointers)
+  sram.srm      the save at the press (save.sav GBA, card.mcd PS1, save.dsv NDS, card.ps2 PS2; works on any build,
+                while a state can hold the old build's text pointers). PS2 also: rewind-card.ps2, the card at
+                rewind.p2s, which PCSX2 wants with that state
   text.txt      text addresses the game read in the last minute, newest first (raw)
   raw.txt       a --hook's raw events before the press (f<frame>TAB line, newest first); text.conv.txt: their keys
   report.json   note, build sha1, status, and "text": the strings.tsv ids read last, newest first, with their
@@ -56,9 +57,23 @@ import emu  # noqa: E402
 import sheet  # noqa: E402
 
 SHOT_EXT = ("mraw", "psx", "gd", "png")  # Mesen raw, PCSX raw, stock DeSmuME raw, PNG
-SAVE_NAMES = {"srm": "sram.srm", "sav": "save.sav", "mcd": "card.mcd", "dsv": "save.dsv"}
+SAVE_NAMES = {"srm": "sram.srm", "sav": "save.sav", "mcd": "card.mcd", "dsv": "save.dsv",
+              "ps2": "card.ps2"}
 SYSTEM_OF = {".sfc": "snes", ".smc": "snes", ".gba": "gba", ".nds": "nds",
              ".cue": "psx", ".bin": "psx", ".iso": "psx", ".chd": "psx"}
+REWIND_CARD = "rewind-card.ps2"
+
+
+def system_of(rom):
+    """The system a build plays on, None when humanqa can't play it. PS1, PS2 and PSP share disc extensions."""
+    ext = os.path.splitext(rom)[1].lower()
+    system = SYSTEM_OF.get(ext)
+    if system == "psx" and os.path.isfile(rom):
+        if emu.is_ps2(rom):
+            return "ps2"
+        if ext == ".iso" and emu.is_psp(rom):
+            return None
+    return system
 
 
 def part_name(suffix):
@@ -633,7 +648,7 @@ def summary(rep):
     return f"{rep['n']:03d} [{rep['status']}] {rep.get('note') or '(no note)'}{likely}{dup}"
 
 
-FETCH_NAME = {"snes": "mesen", "gba": "mesen", "nds": "desmume", "psx": "pcsx"}
+FETCH_NAME = {"snes": "mesen", "gba": "mesen", "nds": "desmume", "psx": "pcsx", "ps2": "pcsx2-headless"}
 
 
 def emulator_exe(system, exe=None):
@@ -657,6 +672,8 @@ def emulator_id(system, exe):
     if system == "psx":  # Windows: pcsx-redux.exe is upstream's launcher; the fork's code is in pcsx-redux.main
         main = os.path.splitext(exe)[0] + ".main"
         fork = emu.PCSX_QA in open(main if os.path.isfile(main) else exe, "rb").read()
+    elif system == "ps2":  # one exe plays and replays
+        fork = os.path.basename(exe).lower() == emu.PS2_HEADLESS
     else:
         fork = bool(headless) or (system == "nds" and b"--headless" in open(exe, "rb").read())
     return {"exe": os.path.basename(exe), "release": release, "fork": fork, "size": os.path.getsize(exe),
@@ -722,6 +739,8 @@ def finalize(signal, inbox, ctx):
         move_settled(src, os.path.join(dest, part_name(os.path.basename(src)[len(rid) + 1:])))
     if meta.get("rewind_path") and os.path.exists(meta["rewind_path"]):  # disk ring (PCSX, DeSmuME)
         shutil.copy(meta["rewind_path"], os.path.join(dest, "rewind." + meta.get("state_ext", "state")))
+        if os.path.exists(meta["rewind_path"] + ".card"):
+            shutil.copy(meta["rewind_path"] + ".card", os.path.join(dest, REWIND_CARD))
     sav = ctx.get("save_file")  # memory card / .dsv the emulator keeps on disk, as it stands now
     if sav and os.path.exists(sav) and not save_file(dest):
         shutil.copy(sav, os.path.join(dest, part_name(os.path.splitext(sav)[1][1:])))
@@ -880,13 +899,41 @@ def launch_desmume(a, rom, g, rundir):
     return p, dsv, None, dsv
 
 
+def pcsx2_ini():
+    """The user's PCSX2 settings (pad, sound, turbo keys): the project's portable PCSX2, else the installed one."""
+    return next((p for p in (os.path.join("tools", "pcsx2", "inis", "PCSX2.ini"),
+                             os.path.join(os.path.expanduser("~"), "Documents", "PCSX2", "inis", "PCSX2.ini"),
+                             os.path.join(os.path.expanduser("~"), ".config", "PCSX2", "inis", "PCSX2.ini"))
+                 if os.path.isfile(p)), None)
+
+
+def launch_pcsx2(a, rom, g, rundir):
+    """PS2. The PCSX2 QA fork's --play window: the core and settings emu.py replays on, plus sound and the user's pad;
+    ring states on disk; a fresh copy of the memory card (--sav, else a new one)."""
+    exe = os.path.abspath(a.emu) if a.emu else emu.find_emu("ps2")
+    if b"--pause-unfocused" not in open(exe, "rb").read():
+        sys.exit(f"{exe}: no --play window. humanqa needs the PCSX2 QA fork qa-2 or later: "
+                 "scripts/fetch_emu.py pcsx2-headless --force")
+    g["RINGDIR"] = os.path.join(rundir, "ring").replace("\\", "/") + "/"
+    os.makedirs(g["RINGDIR"])
+    lua = os.path.join(rundir, "humanqa_live.lua")
+    write_lua(lua, lua_head(g, a.var), "pcsx2_lib.lua", "humanqa_pcsx2.lua", a.hook)
+    cmd = [exe, rom, "--out", rundir, "--bios", emu.ps2_bios(), "--lua", lua, "--play", "--pause-unfocused"]
+    ini = pcsx2_ini()
+    if ini:
+        cmd += ["--ini", os.path.abspath(ini)]
+    if a.sav:
+        cmd += ["--memcard", os.path.abspath(a.sav)]
+    card = os.path.join(rundir, "memcard1.ps2")
+    return subprocess.Popen(cmd, cwd=os.path.dirname(exe)), card, None, card
+
+
 def cmd_play(a):
     rom = os.path.abspath(a.rom)
-    system = SYSTEM_OF.get(os.path.splitext(rom)[1].lower())
-    if system == "psx" and os.path.splitext(rom)[1].lower() == ".iso" and emu.is_psp(rom):
-        system = None
+    system = system_of(rom)
     if not system:
-        sys.exit("humanqa play: SNES/GBA (Mesen), NDS (DeSmuME QA fork) or PS1 (PCSX-Redux); PSP has no Lua")
+        sys.exit("humanqa play: SNES/GBA (Mesen), NDS (DeSmuME QA fork), PS1 (PCSX-Redux) or PS2 (PCSX2 QA fork); "
+                 "PSP has no Lua")
     inbox = os.path.abspath(a.inbox)
     session = time.strftime("%Y%m%d-%H%M%S")
     stage = os.path.join(inbox, "_incoming", session)
@@ -912,6 +959,8 @@ def cmd_play(a):
     state = a.state
     if a.report:
         r = report_dir(inbox, a.report)
+        if not state and not a.sav and os.path.exists(os.path.join(r, REWIND_CARD)):
+            a.sav = os.path.join(r, REWIND_CARD)
         state = state or state_file(r, "rewind") or state_file(r, "now")
         rep = load_report(inbox, a.report)
         if rep.get("rom_sha1") and rep["rom_sha1"] != sha1(rom):
@@ -931,6 +980,8 @@ def cmd_play(a):
         p, save_live, cleanup, kept = launch_mesen(a, rom, system, g, rundir)
     elif system == "psx":
         p, save_live, cleanup, kept = launch_pcsx(a, rom, g, rundir)
+    elif system == "ps2":
+        p, save_live, cleanup, kept = launch_pcsx2(a, rom, g, rundir)
     else:
         p, save_live, cleanup, kept = launch_desmume(a, rom, g, rundir)
     emu.kill_with_us(p.pid)
@@ -1093,6 +1144,12 @@ def cmd_show(a):
     return 0
 
 
+def rewind_card(d):
+    """PS2: the memory card as it was at the rewind state. With any other, PCSX2 pulls the card out for a second."""
+    card = os.path.join(d, REWIND_CARD)
+    return ["--sav", card] if os.path.exists(card) else []
+
+
 def replay_flags(r, exe=None, probe=True):
     """emu.py flags that replay a report the way it was captured: its hooks and vars, the PS1 debugger when read
     hooks were on, and (Mesen) the textcover probe so the replay's log lists the text read."""
@@ -1116,9 +1173,10 @@ def cmd_repro(a):
     if not rw:
         sys.exit(f"report {a.n} has no rewind state (filed in the first seconds of the session)")
     rom = os.path.abspath(a.rom or r["rom"])
-    same = sha1(rom) == r["rom_sha1"]
+    digest = sha1(rom)
+    same = digest == r["rom_sha1"]
     out = os.path.join(d, "repro", ("orig" if same else os.path.splitext(os.path.basename(rom))[0]))
-    argv = [rom, "--out", out, "--state-in", rw, "--route", route] + replay_flags(r, a.emu)
+    argv = [rom, "--out", out, "--state-in", rw, "--route", route] + rewind_card(d) + replay_flags(r, a.emu)
     changed = emulator_changed(r, emulator_id(r.get("system", "snes"), emulator_exe(r.get("system", "snes"), a.emu)))
     if changed:
         print(changed, flush=True)
@@ -1142,7 +1200,7 @@ def cmd_repro(a):
               "proof the fix failed")
     print(f"compare  {cmp_png}  (left: what the player saw, right: this build)")
     r = load_report(inbox, a.n)  # re-read: the Orca tab may have written meanwhile
-    r.setdefault("repros", []).append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "rom": rom, "sha1": sha1(rom),
+    r.setdefault("repros", []).append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "rom": rom, "sha1": digest,
                                        "same": same, "diff": diff, "verdict": verdict,
                                        "compare": os.path.relpath(cmp_png, d).replace("\\", "/")})
     save_report(inbox, r)
@@ -1180,7 +1238,7 @@ def cmd_regress(a):
         note = emulator_changed(r, emulator_id(sysname, emulator_exe(sysname, a.emu)))
         if note:
             print(note, flush=True)
-        rc = emu.main(argv + replay_flags(r, a.emu, probe=False))
+        rc = emu.main(argv + rewind_card(d) + replay_flags(r, a.emu, probe=False))
         final = os.path.join(out, "final.png")
         if rc != 0 or not os.path.exists(final):
             failed.append(r["n"])
@@ -1434,10 +1492,12 @@ def main(argv=None):
     p.add_argument("--mask", type=lambda v: int(v, 0), default=NOMASK,
                    help="AND on both sides, as textcover.py --mask (SNES bank mirrors: 0x7FFFFF)")
     p.add_argument("--sav", help="battery save to start from (a copy is used)")
-    p.add_argument("--state", help="savestate to start from (.mss Mesen, .sstate PCSX-Redux, .dst DeSmuME fork)")
+    p.add_argument("--state", help="savestate to start from (.mss Mesen, .sstate PCSX-Redux, "
+                   ".dst DeSmuME fork, .p2s PCSX2)")
     p.add_argument("--report", type=int, help="start from report N's rewind state (check a fix in place)")
     p.add_argument("--hotkey", default="PageDown", help="report key (default PageDown): a Mesen key name; DeSmuME's input.get "
-                   "name; PCSX: PageDown, Insert, Home, Pause, F1-F12 or an SDL scancode. Emulators bind most F-keys")
+                   "name; PCSX: PageDown, Insert, Home, Pause, F1-F12 or an SDL scancode; "
+                   "PCSX2: its own key names. Emulators bind most F-keys")
     p.add_argument("--no-prompt", action="store_true", help="file reports without asking for a note")
     p.add_argument("--emu")
     p.add_argument("--inbox", default=argparse.SUPPRESS)
