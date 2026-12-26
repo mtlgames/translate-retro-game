@@ -3,8 +3,8 @@
     python -X utf8 tools/release.py --version 1.0 [--force] [--skip-tour]
 
 Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/qa/**/manifest.tsv, 4 page
-screenshots committed in docs/screenshots/, textcover, boxes, docs/polish.md and docs/bugs.md all ticked, README.md filled in, debug off,
-patch, re-apply to the clean original, patchaudit (no original data in the patch), zip (patch + README).
+screenshots committed in docs/screenshots/, textcover, boxes, docs/polish.md and docs/bugs.md all ticked,
+NDS menu title in English, README.md filled in, debug off, patch, re-apply to the clean original, patchaudit (no original data in the patch), zip (patch + README).
 Copied from the skill's assets/release.py: fill in the CONFIG section; the rest is shared.
 """
 import argparse, filecmp, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
@@ -97,6 +97,18 @@ def polish(_):
         left = re.findall(r"(?m)^\s*[-*]\s*\[ \].*$", p.read_text(encoding="utf-8")) if p.exists() else []
         if left:
             return f"{len(left)} unticked in {name}, first: {left[0].strip()}"
+
+
+def menu_title(_):
+    """An NDS banner holds the title the console's menu shows; only the Japanese slot may stay Japanese."""
+    for rom in [BUILT] if isinstance(BUILT, str) else BUILT:
+        if rom.lower().endswith(".nds"):
+            d = (ROOT / rom).read_bytes()
+            at = int.from_bytes(d[0x68:0x6C], "little") + 0x340
+            title = d[at:at + 0x100].decode("utf-16le", "replace").split("\0")[0]
+            if int.from_bytes(d[0x68:0x6C], "little") and re.search("[\u3040-\u30ff\u4e00-\u9fff]", title):
+                return (f"{rom}: the menu title is still {title!r}. Write the English one (UTF-16, up to 3 lines) at banner "
+                        "+0x240 and +0x340, then CRC-16 of +0x20..+0x83F at +2")
 
 
 def readme(scripts):
@@ -201,7 +213,7 @@ def main(argv=None):
     chain = [(n, lambda s, n=n: run(n, s)) for n in ("build", "tests", "smoke", "jp_left")]
     chain += [("qa_gate", tour), ("page_shots", pages)] if not a.skip_tour else []
     chain += [(n, lambda s, n=n: run(n, s)) for n in ("textcover", "boxes")]
-    chain += [("polish", polish), ("readme", readme), ("debug_off", lambda s: run("debug_off", s)),
+    chain += [("polish", polish), ("menu_title", menu_title), ("readme", readme), ("debug_off", lambda s: run("debug_off", s)),
               ("finalize", lambda s: run("finalize", s))]
     for name, step in chain:
         print(f"== {name}", flush=True)

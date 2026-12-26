@@ -208,6 +208,17 @@ class Release(Base):
         (self.repo / "README.md").write_text("# Real Game\nxdelta3 -d -s base.nds @PATCH@ out.nds\n")  # yggdra's style
         self.assertIn("README.md has @PATCH@", self.release("--version", "1.2", "--skip-tour")[0])
 
+    def test_nds_menu_title_must_be_english(self):
+        rom = bytearray(0x1000)
+        rom[0x68:0x6C] = (0x200).to_bytes(4, "little")
+        (self.repo / "build").mkdir(exist_ok=True)
+        with mock.patch.object(self.rel, "BUILT", "build/game.nds"):
+            for title, stops in (("ダンジョン\nMAKER", True), ("Dungeon\nMaker", False)):
+                raw = title.encode("utf-16le")
+                rom[0x540:0x540 + 64] = raw.ljust(64, b"\0")
+                (self.repo / "build/game.nds").write_bytes(rom)
+                self.assertEqual(bool(self.rel.menu_title(None)), stops, title)
+
     def test_gates_stop_the_chain(self):
         (self.repo / "docs").mkdir()
         (self.repo / "docs/polish.md").write_text("- [x] done\n- [ ] title logo\n")
