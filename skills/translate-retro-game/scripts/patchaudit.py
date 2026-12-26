@@ -9,9 +9,9 @@ A patch may carry only what the translation made: text, fonts, graphics, code. F
     game's own files re-encrypted at new offsets, decryptable with the repo's public tools,
   - a PSP image's PSP_GAME/SYSDIR/EBOOT.BIN is a plain ELF: the decrypted executable, which only PPSSPP boots.
 Carried bytes: BPS TargetRead payload; xdelta, the bytes that come out the same when the patch is decoded against a
-zero-filled source (zero bytes are not counted). Disc images list the files the carried bytes land in, largest first.
+zero-filled source (00 and FF bytes are not counted: xdelta stores padding as a run). Disc images list the files the carried bytes land in, largest first.
 """
-import argparse, hashlib, os, shutil, struct, subprocess, sys, tempfile
+import argparse, hashlib, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -20,11 +20,11 @@ import bps, iso9660
 CHUNK = 1 << 24
 
 
-def zeros_both(a, b):
-    """(positions where a == b, positions where both are 0) for two equal-length byte strings."""
+def fill_both(a, b):
+    """(positions where a == b, positions where both are 0 or both FF) for two equal-length byte strings."""
     n = len(a)
     x, o = int.from_bytes(a, "big"), int.from_bytes(b, "big")
-    return (x ^ o).to_bytes(n, "big").count(0), (x | o).to_bytes(n, "big").count(0)
+    return (x ^ o).to_bytes(n, "big").count(0), (x | o).to_bytes(n, "big").count(0) + (x & o).to_bytes(n, "big").count(255)
 
 
 def block_size(path):
@@ -75,14 +75,15 @@ def carried_xdelta(exe, orig, patch, built, tmp):
         while ca := a.read(CHUNK // bs * bs):
             cb = b.read(len(ca))
             for i in range(0, len(ca), bs):
-                eq, both0 = zeros_both(ca[i:i + bs], cb[i:i + bs])
-                per.append(eq - both0)
+                eq, fill = fill_both(ca[i:i + bs], cb[i:i + bs])
+                per.append(eq - fill)
     return per, out
 
 
 def filler(b):
-    """One byte value fills 7/8 of the block: padding or blank tiles, which a translation's own files hold too."""
-    return max(map(b.count, set(b))) * 8 >= len(b) * 7
+    """Padding or blank tiles, which a translation's own files hold too: one byte value fills 7/8 of the block, or it
+    packs to 1/12 (00s that turn to FF, "DMY " all through a PS1 dummy file, a two-colour tile row)."""
+    return max(map(b.count, set(b))) * 8 >= len(b) * 7 or len(zlib.compress(b, 9)) * 12 <= len(b)
 
 
 def verbatim(orig, built, per):

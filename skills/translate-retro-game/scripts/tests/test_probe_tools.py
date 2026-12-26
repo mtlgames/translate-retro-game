@@ -299,7 +299,7 @@ class PatchAudit(unittest.TestCase):
             per, _ = patchaudit.carried_xdelta("xdelta3", self.tmp / "o.bin", None, self.tmp / "t.bin", self.tmp)
         finally:
             patchaudit.xdelta_decode, patchaudit.CHUNK = decode, chunk
-        self.assertEqual(per, [sum(1 for b in built[i:i + 2352] if b) for i in range(0, len(built), 2352)])
+        self.assertEqual(per, [sum(1 for b in built[i:i + 2352] if b not in (0, 255)) for i in range(0, len(built), 2352)])
 
     def test_verbatim_skips_filler_blocks_but_not_tiles(self):
         # doki-doki-majo NDS: 512-byte blocks of 90-99.8% one byte failed the release; two-colour tiles are real art
@@ -309,6 +309,8 @@ class PatchAudit(unittest.TestCase):
         data = self.orig[:512] + blank + tiles
         (self.tmp / "o.nds").write_bytes(data), (self.tmp / "t.nds").write_bytes(data)
         self.assertEqual(patchaudit.verbatim(self.tmp / "o.nds", self.tmp / "t.nds", [512] * 3), [512, 0, 512])
+        for pad in (bytes(176) + b"\xff" * 336, b"DMY " * 512, (b"\xcc" * 28 + b"\xc0\x0c\xcc\xcc") * 16):
+            self.assertTrue(patchaudit.filler(pad), pad[:8])  # each stopped a release that carried nothing
 
     @unittest.skipUnless(__import__("shutil").which("xdelta3"), "xdelta3 not on PATH")
     def test_xdelta_reencrypted_move_counts_as_carried(self):
