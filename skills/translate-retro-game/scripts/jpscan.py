@@ -1,7 +1,10 @@
-"""Find Japanese text runs in a binary: Shift-JIS (cp932), UTF-8 and UTF-16LE (several encodings can coexist in one binary).
+"""Find Japanese text runs in a binary: Shift-JIS (cp932), UTF-8 and UTF-16LE (several encodings can coexist in one binary),
+and Shift-JIS stored one character per script record (jp_left.py spaced_runs).
 usage: jpscan.py FILE [min_chars=3] [base_addr]   (offsets print as base_addr + file offset; most hits in code are noise,
 real strings read as sentences). No hits does not mean no text: many games use their own encoding (relsearch.py)."""
 import re
+
+from jp_left import spaced_runs
 
 def sjis_runs(d, n=3):
     rx = re.compile(rb'(?:[\x81-\x9f\xe0-\xef][\x40-\x7e\x80-\xfc]|[\x20-\x7e]){%d,}' % (2 * n))
@@ -36,3 +39,4 @@ if __name__ == '__main__':
     d = open(a.file, 'rb').read()
     for kind, fn in (('sjis ', sjis_runs), ('utf8 ', utf8_runs), ('utf16', utf16_runs)):
         for o, s in fn(d, a.min_chars): print(f'{kind} {a.base_addr + o:#x} {s!r}')
+    for o, gap, s in spaced_runs(d, max(a.min_chars, 6)): print(f'spaced {a.base_addr + o:#x} every {gap}B {s!r}')

@@ -8,7 +8,12 @@
              directory of runs). Prints each distinct drawn string holding Japanese with the frame it first showed.
              Exit 2 when no log holds a TEXT line (the hook never fired: not a clean pass).
 
---sjis       Shift-JIS games (most GBA/NDS/PS1): runs of kana/kanji double-byte codes.
+--sjis       Shift-JIS games (most GBA/NDS/PS1): runs of kana/kanji double-byte codes. Also reports text stored one
+             character per script record ("spaced, every 14B"): 6+ little-endian codes at one even gap of 4-32 bytes,
+             half or more of them kana. Only in files up to 4 MB: scan the program files (EXE, overlays, arm9.bin) one
+             by one, not only the ROM or disc image. No pointer names such text, so --slots and --gba-ptrs do not
+             filter it; --known takes any character's offset. Not seen: big-endian codes, odd offsets, wider or uneven
+             gaps, --tbl encodings.
 --tbl FILE   custom encodings (most SNES): Thingy table "XX=char" / "XXYY=char"; entries whose char is kana/kanji
              count as Japanese. Longest match wins, so multi-byte entries work. Control codes as in tbl.py
              ("F9={pause:1}") skip their argument bytes, so an argument is never read as kana.
@@ -44,7 +49,7 @@
              into private 2-byte codes (build-time VWF cells) is not misread as kanji out of step.
 Exit 1 when anything is found, 0 when clean, so it can gate a release.
 """
-import argparse, bisect, os, re, struct, sys
+import argparse, array, bisect, os, re, struct, sys
 
 JP = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
 KANA = re.compile(r"[぀-ヿｦ-ﾟ]")
@@ -195,6 +200,54 @@ def scan(b, char_at, lo, hi, min_chars):
     return runs
 
 
+SPACED_MAX = 4 << 20  # a program file fits in RAM (NDS 4 MB, PS1 2 MB); whole cartridges gave up to 2,445 false hits
+
+
+def _spaced_kinds():
+    """For each 16-bit code: 1 for kana, common kanji and dialogue punctuation, else 0."""
+    k = bytearray(0x10000)
+    for lead in range(0x88, 0x98):
+        for trail in range(0x40, 0xFD):
+            k[lead << 8 | trail] = trail != 0x7F
+    for c in (0x8141, 0x8142, 0x8148, 0x8149, 0x8158, 0x815B, 0x8175, 0x8176):
+        k[c] = 1
+    for c in (*range(0x829F, 0x82F2), *range(0x8340, 0x8397)):
+        k[c] = c != 0x837F
+    return bytes(k)
+
+
+def spaced_runs(b, n=6):
+    """Text stored one character per script record, which scan() can't see: n+ little-endian codes at one even gap of
+    4-32 bytes, half or more of them kana. Doronbow shipped 8 boss lines in Japanese this way.
+    -> [(offset, gap, text)]. n=5 or fewer kana flagged MIPS code in 60 EXEs of one game."""
+    if len(b) > SPACED_MAX:
+        print("over 4 MB: not scanned for text stored one character per record; scan its program files", file=sys.stderr)
+        return []
+    words = array.array("H", b[:len(b) & ~1])
+    if sys.byteorder == "big":
+        words.byteswap()
+    kinds, rx, hits = bytes(map(_spaced_kinds().__getitem__, words)), re.compile(rb"[\1]{%d,}" % n), []
+    for gap in range(2, 17):
+        for col in range(gap):
+            for m in rx.finditer(kinds[col::gap]):
+                at, end = col + m.start() * gap, col + m.end() * gap
+                codes = words[at:end:gap]
+                if len(set(codes)) < 4 or list(codes) == sorted(codes):  # in code order: a kana table
+                    continue
+                if all(w >> 8 == 0x80 for w in words[at + 1:end:gap]):  # low halves of PS1 pointers (0x8008836C)
+                    continue
+                text = b"".join(c.to_bytes(2, "big") for c in codes).decode("cp932", "replace")
+                if len(KANA.findall(text)) * 2 >= len(JP.findall(text)):
+                    hits.append((at * 2, gap * 2, text))
+    out, seen = [], set()
+    for off, gap, text in sorted(hits, key=lambda h: (-len(h[2]), h[1])):  # a line also shows at twice its gap
+        at = range(off, off + gap * len(text), gap)
+        if not seen.issuperset(at):
+            seen.update(at)
+            out.append((off, gap, text))
+    return sorted(out)
+
+
 def scan_dbcs(b, char_at, reach, lo, hi, min_chars):
     """--dbcs with --slots: walk each pointed-to string from its start, 2 bytes per byte >= 0x80, so private
     2-byte codes (an English VWF packed into unused lead bytes) are never read out of step as kanji."""
@@ -316,13 +369,29 @@ def main(argv=None):
                 skipped += 1
                 continue
             found.append((s, e, slots))
+    spaced = []
+    if a.sjis:
+        plain = {i for s, e in scan(b, char_at, 0, len(b), a.min) for i in range(s, e)}  # a run at an odd offset
+        for off, gap, text in spaced_runs(b, max(a.min, 6)):                             # reads as spaced codes too
+            at = range(off, off + gap * len(text), gap)
+            if (plain.issuperset(at) or not any(lo <= off <= hi for lo, hi in ranges)
+                    or orig is not None and any(orig[i:i + 2] != b[i:i + 2] for i in at)
+                    or not a.kanji_runs and not text_like(text)):
+                continue
+            if any(k in at for k in known):
+                skipped += 1
+                continue
+            spaced.append((off, gap, text))
     for s, e, slots in found[:a.limit or None]:
         via = f"  <- 0x{slots[0]:06X}" + (f" +{len(slots) - 1}" if len(slots) > 1 else "") if slots else ""
         print(f"0x{s:06X} {e - s:4d}B  {decode(b[s:e])}{via}")
+    for off, gap, text in spaced[:a.limit or None]:
+        print(f"0x{off:06X} spaced, every {gap}B  {text}")
     total = sum(e - s for s, e, _ in found)
     print(f"{len(found)} Japanese runs, {total} bytes" + (" (unchanged from original)" if orig else "")
+          + (f"; {len(spaced)} spaced lines" if spaced else "")
           + (f"; {skipped} known runs skipped" if skipped else ""))
-    return 1 if found else 0
+    return 1 if found or spaced else 0
 
 
 def _selftest():

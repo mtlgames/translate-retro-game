@@ -90,6 +90,39 @@ class DrawLog(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("copy the build's strings.tsv", r.stderr)
 
+    def test_jp_left_spaced_text(self):
+        # Doronbow v1.0 shipped 8 boss lines in Japanese: one character per 14-byte script record, no run to find
+        def records(text, gap=14):
+            return b"".join(c.encode("cp932")[::-1] + bytes(gap - 2) for c in text)
+        line = "「たのんだぞっ！"
+        with tempfile.TemporaryDirectory() as d:
+            def scan(data, *args):
+                Path(d, "a.exe").write_bytes(data)
+                return run(SCRIPTS / "jp_left.py", f"{d}/a.exe", "--sjis", *args)
+            data = bytes(32) + records(line) + bytes(32)
+            r = scan(data)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn(f"0x000020 spaced, every 14B  {line}", r.stdout)
+            self.assertIn("1 spaced lines", r.stdout)  # not again at 28 bytes
+            self.assertEqual(scan(data, "--gba-ptrs").returncode, 1)  # no pointer names it: never filtered out
+            self.assertIn("spaced", run(SCRIPTS / "jpscan.py", f"{d}/a.exe").stdout)
+            Path(d, "orig.exe").write_bytes(bytes(32) + records("Aのんだぞっ！".replace("A", "ん")) + bytes(32))
+            self.assertEqual(scan(data, "--orig", f"{d}/a.exe").returncode, 1)
+            self.assertEqual(scan(data, "--orig", f"{d}/orig.exe").returncode, 0)  # a character changed: not left over
+            Path(d, "known.txt").write_text("2E # second character\n")
+            self.assertEqual(scan(data, "--known", f"{d}/known.txt").returncode, 0)
+            self.assertEqual(scan(data, "--range", "0-1F").returncode, 0)
+            self.assertEqual(scan(bytes(32) + records("たのんだぞ") + bytes(32)).returncode, 0)  # 5 characters: too short
+            self.assertEqual(scan(bytes(32) + records("がぐごじぜだづ") + bytes(32)).returncode, 0)  # a kana table
+            ptrs = b"".join(int.from_bytes(c.encode("cp932"), "big").to_bytes(2, "little") + b"\x08\x80" for c in line)
+            self.assertEqual(scan(bytes(32) + ptrs + bytes(32)).returncode, 0)  # a pointer table
+            self.assertEqual(scan(bytes(32) + records("殻交ユユ初王窓使") + bytes(32)).returncode, 0)  # code, not text
+            r = scan(data + bytes(4 << 20))  # a whole ROM is too noisy: says so instead
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("scan its program files", r.stderr)
+            r = scan(b"\0" + "これはのこりのぶんしょうです".encode("cp932") + bytes(9))  # a plain run at an odd offset
+            self.assertNotIn("spaced", r.stdout)
+
     def test_jp_left_log(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "jp.tbl").write_text("10=あ\n11=い\n20=A\n21=B\n", encoding="utf-8")
