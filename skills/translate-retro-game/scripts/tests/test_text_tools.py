@@ -188,7 +188,7 @@ class Batches(unittest.TestCase):
         code, text = run(batches.main, ["chapters"])
         self.assertEqual(code, 1)
         self.assertIn("1 entries in no chapter", text)
-        syn.write_text(syn.read_text(encoding="utf-8") + "## Chapter 2\nscripts: 02_end.json\n", encoding="utf-8")
+        syn.write_text(syn.read_text(encoding="utf-8") + "## Who is who\nAnn\n## Chapter 2\nscripts: 02_end.json\n", encoding="utf-8")
         self.assertEqual(run(batches.main, ["chapters"])[0], 0)
         out = self.root / "work/qa/story/chapters"
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["01_chapter_1_intro.txt", "02_chapter_2.txt"])

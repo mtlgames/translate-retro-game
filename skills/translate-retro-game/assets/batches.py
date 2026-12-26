@@ -153,11 +153,12 @@ def width_problems(entry, en):
 def story(synopsis):
     """[(chapter, [entries in story order])]: each `## heading` of the synopsis with a `scripts: GLOB ..` line (globs
     under script/, in story order). Replace when chapters split inside one script file or follow a route table."""
-    out = []
+    out, heading = [], None
     for line in synopsis.read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
-            out.append((line[3:].strip(), []))
-        elif out and line.lower().startswith("scripts:"):
+            heading = line[3:].strip()  # "Who is who" has no scripts line: no empty chapter to review
+        elif heading and line.lower().startswith("scripts:"):
+            out.append((heading, []))
             for g in line.split(":", 1)[1].split():
                 for path in sorted(SCRIPT.glob(g)):
                     doc = json.loads(path.read_text(encoding="utf-8"))
