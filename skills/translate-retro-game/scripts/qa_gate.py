@@ -230,6 +230,21 @@ def read_verdicts(vdir):
     return out
 
 
+def forget_time(path):
+    """A re-review with the same words is a new verdict: drop the first-seen time read_verdicts keeps for its file."""
+    path = os.path.abspath(path)
+    d = os.path.dirname(path)
+    for _ in range(3):  # the verdict dir itself, or a subfolder of it
+        seen = os.path.join(d, ".mtimes")
+        if os.path.exists(seen):
+            name = os.path.relpath(path, d).replace("\\", "/")
+            lines = open(seen, encoding="utf-8").readlines()
+            with open(seen, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(x for x in lines if x.split("\t")[0] != name)
+            return
+        d = os.path.dirname(d)
+
+
 def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclude=()):
     vdir = os.path.join(os.path.dirname(os.path.abspath(manifest)), "verdicts")
     if new_round and os.path.isdir(vdir):
@@ -407,6 +422,7 @@ def verdict(report, out, polish=None):
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(rows) + "\n")
+    forget_time(out)
     minors = sections.get("minor", [])
     if polish:
         old = open(polish, encoding="utf-8").read() if os.path.exists(polish) else ""
