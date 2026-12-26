@@ -13,8 +13,9 @@ SKILL = Path(__file__).resolve().parents[1]
 PLUGIN = os.path.expanduser("~/.claude/plugins/marketplaces/retro-translation/skills/translate-retro-game")
 BINARY = ["*.sfc", "*.smc", "*.gb", "*.gbc", "*.gba", "*.nds", "*.nes", "*.pce", "*.bin", "*.iso", "*.cso", "*.chd",
           "*.img", "*.png", "*.bmp", "*.gif", "*.jpg", "*.ttf", "*.otf", "*.bps", "*.ips", "*.xdelta", "*.zip"]
-IGNORE = ["rom/", "build/", "work/", "dist/", "release/", "*.mss", "*.sstate", "*.ppst", "*.ds[0-9]", "*.state",
-          "tools/*/", "!tools/routes/", "!tools/debug/", "!tools/lua/", "!tools/hooks/"]
+IGNORE = ["rom/", "build/", "work/", "dist/", "release/", "!docs/release/", "*.mss", "*.sstate", "*.ppst", "*.ds[0-9]", "*.state",
+          "tools/*/", "!tools/routes/", "!tools/debug/", "!tools/lua/", "!tools/hooks/",
+          "!tools/asm/", "!tools/emu-config/"]
 
 
 def git(repo, *args):
