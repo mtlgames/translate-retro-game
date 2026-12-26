@@ -259,6 +259,39 @@ class Release(Base):
         with self.assertRaisesRegex(SystemExit, "never the .cue"):
             self.rel.images()
 
+    def test_page_screenshots_gate(self):  # metamor-v: v1.0 shipped with only README.md in docs/screenshots/
+        self.rel.tour = lambda scripts: None
+        shots = self.repo / "docs/screenshots"
+        (shots / "old").mkdir(parents=True)
+        for name in ("README.md", "old/5.png", "01-title.png", "02-talk.JPG", "03-play.webp", "04-menu.png"):
+            (shots / name).write_bytes(b"x")
+        git(self.repo, "add", "docs/screenshots/README.md", "docs/screenshots/old", "docs/screenshots/01-title.png")
+        git(self.repo, "commit", "-qm", "one", "--no-verify")
+        self.assertIn("stopped at page_shots: docs/screenshots/ has 1 of 4", self.release("--version", "1.0")[0])
+        git(self.repo, "add", "docs/screenshots")
+        git(self.repo, "commit", "-qm", "all", "--no-verify")
+        self.assertIsNone(self.release("--version", "1.0")[0])
+
+    def test_guard_blocks_a_release_without_page_screenshots(self):
+        manifest, verdicts = self.repo / "work/qa/manifest.tsv", self.repo / "work/qa/verdicts"
+        (self.repo / "work/qa/tour").mkdir(parents=True)
+        verdicts.mkdir()
+        (self.repo / "work/qa/tour/01.txt").write_text("sheet\n")
+        quiet(qa_gate.main, ["init", str(manifest), str(self.repo / "work/qa/tour"), "--glob", "*.txt"])
+        (verdicts / "a.tsv").write_text("01\tok\tread\n")
+        call = json.dumps({"tool_input": {"command": "gh release create v1.0 x.zip"}, "cwd": str(self.repo)})
+
+        def guard():
+            return subprocess.run([sys.executable, str(SCRIPTS / "hooks/guard_bash.py")], input=call, text=True,
+                                  capture_output=True)
+        self.assertIn("has 0 of 4", guard().stderr)
+        (self.repo / "docs/screenshots").mkdir(parents=True)
+        for n in range(4):
+            (self.repo / f"docs/screenshots/{n}.png").write_bytes(b"x")
+        git(self.repo, "add", "docs/screenshots")
+        git(self.repo, "commit", "-qm", "shots", "--no-verify")
+        self.assertEqual(guard().returncode, 0, guard().stderr)
+
     def test_retired_manifest_is_ignored(self):
         (self.repo / "work/qa/p1").mkdir(parents=True)
         (self.repo / "work/qa/p1/manifest.tsv.retired").write_text("")

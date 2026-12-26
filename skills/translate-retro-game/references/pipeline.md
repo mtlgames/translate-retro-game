@@ -216,9 +216,19 @@ When an older fan patch exists and the user wants to build on it:
   - a cold-boot note;
   - known issues, credits (respect prior patch authors), AI-assistance disclosure;
   - "unofficial, no pre-patched ROMs".
-- **`tools/release.py`:** copy `$SKILL/assets/release.py` (a repo that already has one: merge the missing gates into it, don't overwrite) and fill its CONFIG (build, tests incl. `batches.py lint`, smoke, `jp_left.py`, `textcover.py`, `boxes.py`, debug-off check, SNES checksum as `finalize`). `python -X utf8 tools/release.py --version X.Y` then runs them plus the built-in checks (every `work/qa/**/manifest.tsv` through `qa_gate.py check`, `docs/polish.md` ticked, no README placeholders, original matches `rom.sha1`), makes the patch, re-applies it to a clean original and compares, and zips. Keep the playable patched image in `build/` (the user tests from it); the zip holds only the patch.
+- **`tools/release.py`:** copy `$SKILL/assets/release.py` (a repo that already has one: merge the missing gates into it, don't overwrite) and fill its CONFIG (build, tests incl. `batches.py lint`, smoke, `jp_left.py`, `textcover.py`, `boxes.py`, debug-off check, SNES checksum as `finalize`). `python -X utf8 tools/release.py --version X.Y` then runs them plus the built-in checks (every `work/qa/**/manifest.tsv` through `qa_gate.py check`, the page screenshots below, `docs/polish.md` ticked, no README placeholders, original matches `rom.sha1`), makes the patch, re-applies it to a clean original and compares, and zips. Keep the playable patched image in `build/` (the user tests from it); the zip holds only the patch.
 - Release dirs stay local and gitignored. Publishing is the user's call.
 - Retire a superseded QA round by renaming its `manifest.tsv` to `manifest.tsv.retired`: release.py and the guard check every `manifest.tsv` under `work/qa/`, archive folders included.
+
+## Page screenshots
+
+mtlgames.org shows the first 4 images by name in `docs/screenshots/`. Once `qa_gate.py check` passes, copy 4 full frames (title, dialogue, play, menu) of the final English build from `work/states/` or the QA run dirs to `01-title.png`, `02-dialogue.png`..; look at each and commit them. `release.py` and the guard (`gh release create`) stop without 4. An unattended run picks them itself.
+
+**A released game that has none, already cleaned:** don't rebuild, and don't run the full check.
+
+1. Look first: `clean.py` keeps `work/states/`, where `scene_states.py` leaves a PNG per scene, and the sheets the QA manifests name. Use a full frame only if it matches the released text and art (a fix may have come after it). No emulator needed if 4 are good.
+2. For the missing ones, patch the user's own dump with the released patch (after `fetch_emu.py` for the emulator and, for discs, `xdelta3`): `xdelta3 -d -B <dump size in bytes> -s rom/<dump> release/<patch>.xdelta build/<name>`, with the `<name>` the repo's `.cue` or AGENTS.md uses, or `bps.py apply rom/<dump> release/<patch>.bps build/<name>`. One disc is enough. Capture a scene from its kept savestate (`emu.py --state-in work/states/<scene>.<ext> --frames 60`, seconds), else with the warp script.
+3. Commit the images only, without the hook, whose check needs the build and proof shots the clean deleted (the owner allows `--no-verify` for a commit of page images alone, nothing else): `git add docs/screenshots && git commit --no-verify -m "Add page screenshots" -- docs/screenshots`. `git show --stat` must list only images.
 
 ## Publish (only when the user asks)
 
@@ -226,4 +236,4 @@ When an older fan patch exists and the user wants to build on it:
 2. Repo `<game-slug>-en`, public, with topics `fan-translation` and the platform (lowercase, e.g. `gba`; no others, matching the sibling repos) and description `English fan translation of <Game title> (<platform>)`: the real game title, never the repo slug (the localization site and its cover bot read the title from it). LICENSE and `.github/FUNDING.yml` come from the template. So does `README.md`, with placeholders to fill in from `docs/` before anything goes public; the guard blocks a release or a switch to public until they are gone.
 3. History holds no ROM, save, savestate or disc image: `git log --all --stat` and check the extensions.
 4. `git fetch` and rebase before pushing.
-5. `gh release create vX.Y <zip> --title ... --notes-file notes.md`, notes with the base ROM hashes and the patch SHA-1. The guard blocks it until `qa_gate.py check` passes. If the user runs it themselves, give the command as one line.
+5. `gh release create vX.Y <zip> --title ... --notes-file notes.md`, notes with the base ROM hashes and the patch SHA-1. The guard blocks it until `qa_gate.py check` passes and the 4 page screenshots are committed. If the user runs it themselves, give the command as one line.

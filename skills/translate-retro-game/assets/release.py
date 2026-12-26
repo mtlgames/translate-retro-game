@@ -2,9 +2,9 @@
 
     python -X utf8 tools/release.py --version 1.0 [--force] [--skip-tour]
 
-Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/qa/**/manifest.tsv, textcover, boxes,
-docs/polish.md all ticked, README.md filled in, debug off, patch, re-apply to the clean original, patchaudit (no
-original data in the patch), zip (patch + README).
+Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/qa/**/manifest.tsv, 4 page
+screenshots committed in docs/screenshots/, textcover, boxes, docs/polish.md all ticked, README.md filled in, debug off,
+patch, re-apply to the clean original, patchaudit (no original data in the patch), zip (patch + README).
 Copied from the skill's assets/release.py: fill in the CONFIG section; the rest is shared.
 """
 import argparse, filecmp, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
@@ -85,6 +85,11 @@ def tour(scripts):
         if subprocess.run(PY + [f"{scripts}/qa_gate.py", "check", m, str(Path(m).parent / "verdicts")], cwd=ROOT).returncode:
             return f"qa_gate.py check fails on {os.path.relpath(m, ROOT)}"
 
+
+def pages(scripts):
+    sys.path.insert(0, os.path.join(scripts, "hooks"))
+    from guard_bash import page_shots
+    return page_shots(ROOT)
 
 def polish(_):
     p = ROOT / "docs/polish.md"
@@ -179,7 +184,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", required=True, help="X.Y, used in the file names")
     ap.add_argument("--force", action="store_true", help="overwrite this version's existing release files")
-    ap.add_argument("--skip-tour", action="store_true", help="skip the qa_gate check, for iteration only: not a release")
+    ap.add_argument("--skip-tour", action="store_true", help="skip the qa_gate and page_shots checks, for iteration only: not a release")
     a = ap.parse_args(argv)
     out_dir = ROOT / "release"
     stem = f"{GAME}_v{a.version}"
@@ -191,7 +196,7 @@ def main(argv=None):
     scripts = SCRIPTS.replace("\\", "/")
 
     chain = [(n, lambda s, n=n: run(n, s)) for n in ("build", "tests", "smoke", "jp_left")]
-    chain += [("qa_gate", tour)] if not a.skip_tour else []
+    chain += [("qa_gate", tour), ("page_shots", pages)] if not a.skip_tour else []
     chain += [(n, lambda s, n=n: run(n, s)) for n in ("textcover", "boxes")]
     chain += [("polish", polish), ("readme", readme), ("debug_off", lambda s: run("debug_off", s)),
               ("finalize", lambda s: run("finalize", s))]
@@ -215,7 +220,7 @@ def main(argv=None):
         patches.append(patch)
     make_zip(patches, out_dir / f"{stem}.zip", a.version)
     if a.skip_tour:
-        print("--skip-tour: the QA gate did not run, so this is not a release to ship")
+        print("--skip-tour: the QA and page screenshot gates did not run, so this is not a release to ship")
 
 
 if __name__ == "__main__":

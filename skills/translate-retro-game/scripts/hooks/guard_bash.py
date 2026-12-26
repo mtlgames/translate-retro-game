@@ -9,7 +9,8 @@
    tests committed.
 4. `gh release create|upload` while `qa_gate.py check` fails on work/qa/ (see release_gate).
 5. A release, or making a repo public, while README.md still has the template's placeholders (see readme_gate).
-6. `emu.py ... | tail` (or head/Select-Object): the pipe's exit code is tail's, so a failed --smoke looked passed.
+6. `gh release create` without 4 page screenshots committed in docs/screenshots/ (see page_gate).
+7. `emu.py ... | tail` (or head/Select-Object): the pipe's exit code is tail's, so a failed --smoke looked passed.
 
 Reading and analysis scripts (heredoc or -c) stay allowed; writing a source file goes through the file-edit tool.
 Exit 2 + stderr = the call is blocked and the message is shown to the agent. Copy this file to the repo's
@@ -80,6 +81,24 @@ def readme_gate(cmd, cwd):
     if left:
         return f"README.md still has template placeholders, so this is blocked: {' '.join(left[:8])}. Fill it in from docs/ first."
     return None
+
+
+def page_shots(repo):
+    """None when HEAD holds the 4 screenshots mtlgames.org shows, else what is missing. release.py calls this too."""
+    import subprocess
+    r = subprocess.run(["git", "-C", str(repo), "ls-tree", "--name-only", "HEAD", "docs/screenshots/"],
+                       capture_output=True, text=True)
+    n = len(re.findall(r"(?im)\.(?:png|jpe?g|gif|webp)$", r.stdout))
+    if n < 4:
+        return (f"docs/screenshots/ has {n} of 4 page screenshots committed: pick them from this build's QA shots "
+                "and commit them ('Page screenshots' in the skill's references/pipeline.md)")
+    return None
+
+
+def page_gate(cmd, cwd):
+    """6. Over a dozen games were released with an empty page folder; the shots were then made after clean.py had
+    deleted the build and the QA shots (about 25 minutes on metamor-v)."""
+    return page_shots(cwd) if re.search(r"\bgh\s+release\s+create\b", cmd) else None
 
 
 def release_gate(cmd, cwd):
@@ -168,6 +187,8 @@ if __name__ == "__main__":
             with open(os.path.join(d, "README.md"), "w") as f:
                 f.write("# Real Game\nRun tool <file>\n")
             assert readme_gate("gh release create v1.0 x.zip", d) is None
+            assert "has 0 of 4" in page_gate("gh release create v1.0 x.zip", d)  # not a git repo
+            assert page_gate("gh release upload v1.0 x.zip", d) is None
         print("selftest ok")
         sys.exit(0)
     try:
@@ -176,7 +197,7 @@ if __name__ == "__main__":
     except ValueError:
         sys.exit(0)
     cwd = data.get("cwd") or "."
-    msg = check(cmd) or readme_gate(cmd, cwd) or release_gate(cmd, cwd)
+    msg = check(cmd) or readme_gate(cmd, cwd) or release_gate(cmd, cwd) or page_gate(cmd, cwd)
     if msg:
         print(msg, file=sys.stderr)
         sys.exit(2)
