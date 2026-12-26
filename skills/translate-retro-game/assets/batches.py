@@ -460,15 +460,19 @@ def reviewed(name):
 
 
 def pairs(names, out, lang2=None):
-    """Reviewer pairs file: `>> id | JP` / EN for each batch entry, neighbours within 2 lines as context."""
+    """Reviewer pairs file: `>> id | JP` / EN for each batch entry, neighbours within 2 lines as context.
+    EN is the batch output until the script holds something newer: after a merge and fixes the output is old text."""
     want, new = set(), {}
     for b in names:
         want |= {r[0] for r in read_tsv(TL / f"{b}.tsv")}
-        new.update(read_out(b))
-    text, entries_by_key = [], {}
+        made = max((f.stat().st_mtime for f in TL.glob(f"{b}.out.*")), default=0)
+        new.update((k, (v, made)) for k, v in read_out(b))
+    text, english = [], {}
     for path, _, entries in docs():
-        keys = [entry_key(e) for e in entries]
-        entries_by_key.update((k, e.get("en", "")) for k, e in zip(keys, entries))
+        keys, edited = [entry_key(e) for e in entries], path.stat().st_mtime
+        for k, e in zip(keys, entries):
+            v, made = new.get(k, ("", 0))
+            english[k] = v if v and (made >= edited or not e.get("en")) else e.get("en") or ""
         show = sorted({j for n, k in enumerate(keys) if k in want for j in range(max(0, n - 2), min(len(keys), n + 3))})
         if show:
             text.append(f"## {path.relative_to(SCRIPT).as_posix()}")
@@ -477,14 +481,14 @@ def pairs(names, out, lang2=None):
                 text.append("   ...")
             e, k = entries[n], keys[n]
             text.append(f"{'>>' if k in want else '  '} {k} | {e['jp']}")
-            text.append(f"   {new.get(k, e.get('en', ''))}")
+            text.append(f"   {english[k]}")
             if lang2:
                 text.append(f"   [{lang2}] {e.get(lang2, '')}")
     text.append(f"## END - {len(want)} entries")  # reviewers stop after one Read pass; this tells them they did
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
     # the English each reviewed line had, so `fix --since` won't put a fix over a line edited after the review
-    shown = {k: new.get(k, entries_by_key.get(k, "")) for k in want}
+    shown = {k: english.get(k, "") for k in want}
     (out.parent / f"{out.name}.hashes").write_text("".join(f"{k}\t{digest(v)}\n" for k, v in sorted(shown.items())),
                                                    encoding="utf-8", newline="\n")
     print(f"{len(want)} entries to {out}")

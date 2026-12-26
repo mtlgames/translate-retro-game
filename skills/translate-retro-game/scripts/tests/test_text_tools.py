@@ -91,7 +91,7 @@ class Batches(unittest.TestCase):
         self.assertIn("Japanese left in the English", text)
         self.assertNotIn("unencodable", text)  # the kana is reported once, as Japanese
         out.write_text(json.dumps({"a": "The cat sat\\non the mat.", "b": " Dog"}), encoding="utf-8")
-        self.assertEqual(run(batches.main, ["merge", "b001"])[0], 0)
+        self.assertEqual(run(batches.main, ["merge", "b001", "--overwrite"])[0], 0)
         self.assertEqual(batches.index()["b"]["en"], " Dog")
 
     def test_csv_columns_repeated_ids_and_merge_back(self):
@@ -113,7 +113,7 @@ class Batches(unittest.TestCase):
             self.assertEqual(batches.problems(batches.index()["L3"], "Ahh,[nl]okay.", []), [])  # NEWLINE is layout
             self.assertEqual(run(batches.split, 3500)[0], None)
             (batches.TL / "b001.out.tsv").write_text("dialog_a:L1\tCat\ndialog_b:L1\tBird\nL3\tAhh,[nl]okay.\n", encoding="utf-8")
-            self.assertEqual(run(batches.main, ["merge", "b001"])[0], 0)
+            self.assertEqual(run(batches.main, ["merge", "b001", "--overwrite"])[0], 0)
             a = (batches.SCRIPT / "dialog_a.csv").read_text(encoding="utf-8")
             self.assertEqual(a, head + "L1,10,ねこ,Cat,keep me\nL2,4,いぬ,Dog,\n")
             self.assertIn("L1,10,とり,Bird,", (batches.SCRIPT / "dialog_b.csv").read_text(encoding="utf-8"))
@@ -171,6 +171,13 @@ class Batches(unittest.TestCase):
         self.assertIn("   l7 | 行7", text)
         self.assertNotIn("l2 |", text)
         self.assertTrue(text.endswith("## END - 1 entries\n"))
+        self.assertEqual(run(batches.main, ["merge", "b001", "--overwrite"])[0], 0)
+        fix = self.root / "work/fix.tsv"
+        fix.write_text("l5\tFixed five\n", encoding="utf-8")
+        self.assertEqual(run(batches.main, ["fix", "work/fix.tsv"])[0], 0)
+        os.utime(self.root / "script/s.json", (time.time() + 5,) * 2)
+        self.assertEqual(run(batches.main, ["pairs", "b001", "--out", "work/review/p.txt"])[0], 0)
+        self.assertIn(">> l5 | 行5\n   Fixed five", (self.root / "work/review/p.txt").read_text(encoding="utf-8"))
 
     def test_chapters_follow_synopsis_and_report_gaps(self):
         self.script("01_intro.json", [{"id": "i1", "speaker": "Ann", "jp": "やあ", "en": "Hi"}])
