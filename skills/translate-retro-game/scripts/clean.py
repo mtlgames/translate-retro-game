@@ -17,6 +17,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import nostdin
+
 KEEP = ("states", "saves", "tl", "exe", "review", "qa/verdicts", "qa/story", "qa/review", "qa/plog2")
 NOT_RECORDS = {".log", ".lua", ".png", ".bmp", ".jpg"}  # emulator logs (1.5 GB in one game), generated scripts, frames
 SAVES = {".sav", ".srm", ".state", ".mss", ".sstate", ".ppst", *(f".ds{i}" for i in range(10))}  # as in .gitignore

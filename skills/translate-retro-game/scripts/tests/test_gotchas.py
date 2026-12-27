@@ -94,7 +94,7 @@ class Gotchas(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows handles")
     def test_dead_stdin_does_not_stop_captured_calls(self):  # 19 of 22 failed phase checks were this WinError 6
         import msvcrt
-        for lib, mod in ((SCRIPTS, "nostdin"), (SCRIPTS.parent / "assets", "skill")):
+        for lib, mod in ((SCRIPTS, "nostdin"), (SCRIPTS, "clean"), (SCRIPTS.parent / "assets", "skill")):
             code = (f"import sys; sys.path.insert(0, {str(lib)!r}); import {mod}, subprocess; "
                     "sys.exit(subprocess.run([sys.executable, '-V'], capture_output=True).returncode)")
             si = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESTDHANDLES, hStdInput=0x7FF0)
