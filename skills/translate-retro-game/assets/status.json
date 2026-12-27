@@ -59,7 +59,7 @@
     {
       "phase": 9,
       "name": "Release",
-      "check": "python -X utf8 tools/release.py --version <X.Y>",
+      "check": "python -X utf8 tools/release.py --version <X.Y> --force",
       "passes": false
     }
   ]
