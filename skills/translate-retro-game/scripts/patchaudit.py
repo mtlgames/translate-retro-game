@@ -15,7 +15,7 @@ import argparse, hashlib, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import bps, iso9660
+import bps, iso9660, nostdin
 
 CHUNK = 1 << 24
 

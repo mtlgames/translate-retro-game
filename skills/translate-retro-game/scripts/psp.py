@@ -24,6 +24,7 @@ import argparse, atexit, base64, json, os, re, shutil, socket, struct, subproces
 HERE = os.path.dirname(os.path.abspath(__file__))
 HW_INI = os.path.join(HERE, '..', 'assets', 'ppsspp-hw.ini')   # a Japanese PSP-1000, not headless's test defaults
 sys.path.insert(0, HERE)
+import nostdin  # noqa: E402,F401
 import sheet as sheetmod  # noqa: E402  (stdlib PNG reader for the smoke check)
 import sfo  # noqa: E402
 

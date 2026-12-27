@@ -21,6 +21,8 @@ import argparse, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import nostdin
+
 HERE = Path(__file__).resolve().parent
 LINE = re.compile(r"^\W*?([\w./\\-]+?)`?\s*(?:\t|\s{2,}|\s*\|\s*)(ok|issue)\b\W*(.*)$", re.I)
 

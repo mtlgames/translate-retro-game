@@ -65,6 +65,7 @@ import argparse, configparser, glob, json, os, re, shutil, struct, subprocess, s
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import nostdin  # noqa: E402,F401
 import sheet as sheetmod  # noqa: E402
 
 SYSTEMS = {".sfc": "snes", ".smc": "snes", ".gba": "gba", ".nds": "nds",

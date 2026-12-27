@@ -16,6 +16,8 @@ Exit 1 when no build exists for the OS/CPU or the archive can't be unpacked here
 """
 import argparse, hashlib, json, os, platform, re, shutil, ssl, subprocess, sys, tempfile, urllib.error, urllib.request, zipfile
 
+import nostdin
+
 GH = "https://api.github.com/repos/%s/releases/latest"
 DISTRIB = "https://distrib.app"
 # name -> (github repo, {(os, arch): asset regex | (other repo | None, asset regex | distrib.app channel)}, manual page)

@@ -9,6 +9,8 @@ the dump, tools/skill.py, the instructions file's build/check/smoke/release line
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
+import nostdin
+
 SKILL = Path(__file__).resolve().parents[1]
 CANARY = """import unittest
 

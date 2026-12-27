@@ -18,6 +18,7 @@ import shlex
 import subprocess
 import sys
 
+import nostdin
 import str2352
 
 SRT_TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)")

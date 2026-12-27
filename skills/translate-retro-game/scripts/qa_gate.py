@@ -44,6 +44,8 @@ share a file. references/emulator-qa.md §Visual QA has the dispatch; assets/vis
 """
 import argparse, fnmatch, glob, hashlib, json, os, re, shutil, subprocess, sys, time, uuid
 
+import nostdin
+
 GOOD = {"ok", "fixed"}
 
 

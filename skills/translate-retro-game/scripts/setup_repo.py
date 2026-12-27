@@ -9,6 +9,8 @@ Copies tools/skill.py and tools/hooks/pre-commit (CHECK= from --check), sets cor
 import argparse, hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 
+import nostdin
+
 SKILL = Path(__file__).resolve().parents[1]
 PLUGIN = os.path.expanduser("~/.claude/plugins/marketplaces/retro-translation/skills/translate-retro-game")
 BINARY = ["*.sfc", "*.smc", "*.gb", "*.gbc", "*.gba", "*.nds", "*.nes", "*.pce", "*.bin", "*.iso", "*.cso", "*.chd",

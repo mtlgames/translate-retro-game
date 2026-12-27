@@ -77,6 +77,21 @@ class Gotchas(unittest.TestCase):
                 qa_gate.init(man, [d], "*.png")
             self.assertEqual(qa_gate.read_manifest(man)["sheet"][2], 100)
 
+    @unittest.skipUnless(os.name == "nt", "Windows handles")
+    def test_dead_stdin_does_not_stop_captured_calls(self):  # 19 of 22 failed phase checks were this WinError 6
+        import msvcrt
+        for lib, mod in ((SCRIPTS, "nostdin"), (SCRIPTS.parent / "assets", "skill")):
+            code = (f"import sys; sys.path.insert(0, {str(lib)!r}); import {mod}, subprocess; "
+                    "sys.exit(subprocess.run([sys.executable, '-V'], capture_output=True).returncode)")
+            si = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESTDHANDLES, hStdInput=0x7FF0)
+            with tempfile.TemporaryFile() as out:
+                os.set_inheritable(out.fileno(), True)
+                si.hStdOutput = si.hStdError = msvcrt.get_osfhandle(out.fileno())
+                r = subprocess.run([sys.executable, "-c", code], startupinfo=si, close_fds=False,
+                                   env={**os.environ, "TRANSLATE_SKILL": str(SCRIPTS.parent)})
+                out.seek(0)
+                self.assertEqual(r.returncode, 0, out.read().decode("utf-8", "replace"))
+
     def test_qa_gate_init_into_a_new_folder(self):
         # gloria-union-en: init work/qa/<new>/manifest.tsv died in git_root (WinError 267: cwd did not exist yet)
         with tempfile.TemporaryDirectory() as d:

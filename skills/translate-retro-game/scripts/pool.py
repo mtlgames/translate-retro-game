@@ -21,6 +21,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import nostdin
+
 MAX_WORKERS = 10
 
 

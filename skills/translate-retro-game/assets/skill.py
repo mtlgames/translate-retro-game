@@ -11,6 +11,10 @@ SKILL = os.environ.get("TRANSLATE_SKILL") or os.path.expanduser(
 if not os.path.isfile(os.path.join(SKILL, "SKILL.md")):
     sys.exit(f"translate-retro-game skill not found at {SKILL}: install the plugin, or set TRANSLATE_SKILL to its folder")
 SCRIPTS = os.path.join(SKILL, "scripts")
+try:  # a harness may start a check with a dead stdin handle: redirected subprocess calls then die with WinError 6
+    os.fstat(0)
+except OSError:
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 
 if __name__ == "__main__":
     if sys.argv[1:]:
