@@ -121,6 +121,7 @@ When the user wants to play a build (SNES, GBA, NDS, PS1, PS2) and point at prob
 | `patchaudit.py` | Fails a release patch (BPS or xdelta) that carries original data, verbatim or re-encrypted/re-encoded, or a plain PSP EBOOT; names the files. release.py runs it |
 | `bps.py`, `romdiff.py`, `tbl.py`, `ndsrom.py` | Patch + re-apply check, SNES checksum; writes outside allowed ranges; table codec; byte-exact ndspy save (copy into `tools/`) |
 | `assets/batches.py`, `assets/release.py` | Copy into `tools/`: translation batches and text lint; release chain |
+| `clean.py` | After a release: free the disk, keeping the records the next release's gates read (`references/pipeline.md` §Release) |
 | `hooks/pre-commit`, `hooks/guard_bash.py` | The guardrails from Step 0 |
 
 ## Ending a session

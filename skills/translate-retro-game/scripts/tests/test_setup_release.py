@@ -1,4 +1,4 @@
-"""setup_repo.py, doctor.py and assets/release.py on throwaway git repos; no network, no emulator."""
+"""setup_repo.py, doctor.py, clean.py and assets/release.py on throwaway git repos; no network, no emulator."""
 import contextlib
 import hashlib
 import importlib.util
@@ -17,6 +17,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1]
 SKILL = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
+import clean
 import doctor
 import qa_gate
 import setup_repo
@@ -286,6 +287,52 @@ class Release(Base):
         self.rel.BUILT = ["build/d1.cue", "build/d2.sfc"]
         with self.assertRaisesRegex(SystemExit, "never the .cue"):
             self.rel.images()
+
+    def test_a_cleaned_project_still_passes_the_gates(self):
+        # element-hunters and hayarigami: v1.1 stopped on records that the cleanup after v1.0 had deleted
+        def put(name, data):
+            p = self.repo / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+        frame = b"\x89PNG\0"
+        shots = [f"docs/screenshots/{n}.png" for n in range(4)]
+        for name in shots + ["work/qa/tour/a_sheet.png", "work/qa/shots/box.png", "work/qa/tour/frames/f1.png"]:
+            put(name, frame + name.encode())
+        put("docs/boxes.tsv", "talk\tstored\t20\twork/qa/shots/box.png\t\nnote\tpx\t0\twork/disc\t\n")
+        put("tools/textqa.py", "import sys; sys.exit(open('work/qa/text/seen.txt').read() != 'p1')")  # a project gate
+        put("work/qa/text/seen.txt", "p1")
+        put("work/qa/phase8/cover/run/log.txt", "TEXT 100\n")
+        put("work/qa/phase8/cover/run/emulator.log", "noise\n")
+        put("work/qa/phase8/cover/run/ram.bin", b"\0" * 9)
+        put("work/disc/file.txt", "unpacked\n")
+        put("build/keep.txt", "")
+        put("strings.tsv", "s1\t100\n")
+        put("text.tsv", "s1\ttalk\t\u3042\tHello\n")
+        scripts = "{scripts}/"
+        self.rel.STEPS |= {"tests": [sys.executable, "tools/textqa.py"],
+                           "textcover": [sys.executable, scripts + "textcover.py", "work/qa/phase8/cover", "strings.tsv"],
+                           "boxes": [sys.executable, scripts + "boxes.py", "text.tsv", "docs/boxes.tsv"]}
+        man = self.repo / "work/qa/manifest.tsv"
+        with contextlib.chdir(self.repo):  # the manifest names its sheets from the repo root
+            quiet(qa_gate.main, ["init", "work/qa/manifest.tsv", "work/qa/tour"])
+        put("work/qa/manifest.tsv.ok", man.read_text().split("\t")[2] + "\n")  # no verdict of its own: carried
+        git(self.repo, "add", "docs", "README.md")
+        git(self.repo, "commit", "-qm", "v1.0", "--no-verify")
+        git(self.repo, "tag", "v1.0")
+        self.assertIsNone(self.release("--version", "1.0")[0])
+
+        before = {p for p in self.repo.rglob("*") if ".git" not in p.parts}
+        quiet(clean.clean, self.repo.resolve(), False, False)
+        self.assertEqual(before, {p for p in self.repo.rglob("*") if ".git" not in p.parts})  # a dry run
+        quiet(clean.clean, self.repo.resolve(), True, False)
+        for name in ("build", "work/disc", "work/qa/tour/frames", "work/qa/phase8/cover/run/emulator.log",
+                     "work/qa/phase8/cover/run/ram.bin"):
+            self.assertFalse((self.repo / name).exists(), name)
+        (self.repo / "build").mkdir()
+        for step in ("tests", "textcover", "boxes"):  # each one, not only the first to fail
+            self.assertIsNone(self.rel.run(step, str(SCRIPTS)) or None, step)
+        self.assertEqual(self.release("--version", "1.1")[0], None)
 
     def test_page_screenshots_gate(self):  # metamor-v: v1.0 shipped with only README.md in docs/screenshots/
         self.rel.tour = lambda scripts: None
