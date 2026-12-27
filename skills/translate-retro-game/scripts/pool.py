@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import nostdin
+from emu import SLOT_TAKEN, SLOT_WAIT
 
 MAX_WORKERS = 10
 
@@ -41,15 +42,27 @@ def kill_tree(proc):
         pass
 
 
+def queued(log):
+    """True while the log's last word on emulator slots is that the run waits for one."""
+    text = Path(log).read_bytes()
+    return text.rfind(SLOT_WAIT.encode()) > text.rfind(SLOT_TAKEN.encode())
+
+
 def run_cmd(cmd, log, timeout):
-    """Run cmd with output to `log`; return its exit code, or 124 after killing it at `timeout` seconds."""
+    """Run cmd with output to `log`; return its exit code, or 124 after killing it at `timeout` seconds.
+    Time queued for an emulator slot (other projects' runs hold them) doesn't count."""
     with open(log, "wb") as f:
         proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT)
-        try:
-            return proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_tree(proc)
-            return 124
+        end = time.time() + timeout
+        while True:
+            try:
+                return proc.wait(timeout=max(0, min(1, end - time.time())))
+            except subprocess.TimeoutExpired:
+                if queued(log):
+                    end = time.time() + timeout
+                elif time.time() >= end:
+                    kill_tree(proc)
+                    return 124
 
 
 def current(marker, key):
@@ -110,6 +123,13 @@ class T(unittest.TestCase):
             code = run_cmd([sys.executable, "-c", "import time; time.sleep(60)"], Path(d) / "log", 1)
             self.assertEqual(code, 124)
             self.assertLess(time.time() - t, 20)
+
+    def test_time_in_the_slot_queue_does_not_count(self):
+        job = "import time; print({!r}, flush=True); time.sleep(3); print({!r}, flush=True); time.sleep({})"
+        with tempfile.TemporaryDirectory() as d:
+            for after, want in ((0, 0), (60, 124)):  # queued then done; queued then hung
+                cmd = [sys.executable, "-c", job.format(SLOT_WAIT, SLOT_TAKEN, after)]
+                self.assertEqual(run_cmd(cmd, Path(d) / "log", 2), want)
 
     def test_skip_and_retry(self):
         with tempfile.TemporaryDirectory() as d:

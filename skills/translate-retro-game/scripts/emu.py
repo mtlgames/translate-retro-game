@@ -385,6 +385,9 @@ PS2_HEADLESS = "pcsx2-headless" + (".exe" if os.name == "nt" else "")  # QA fork
 LOW_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
 
 
+SLOT_WAIT, SLOT_TAKEN = "waiting for a free emulator slot", "got an emulator slot"  # pool.run_cmd reads these
+
+
 def emu_slot():
     """Block until one of EMU_SLOTS machine-wide emulator slots (default half the cores) is free; returns the open
     lock file: close it to free the slot. The OS frees it when the holder dies. Parallel playtesters, tours and
@@ -404,11 +407,13 @@ def emu_slot():
                 else:
                     import fcntl
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if said:
+                    print(SLOT_TAKEN, flush=True)
                 return f
             except OSError:
                 f.close()
         if not said:
-            print(f"waiting for a free emulator slot ({n} in use; env EMU_SLOTS raises the limit)", flush=True)
+            print(f"{SLOT_WAIT} ({n} in use; env EMU_SLOTS raises the limit)", flush=True)
             said = True
         time.sleep(1)
 
