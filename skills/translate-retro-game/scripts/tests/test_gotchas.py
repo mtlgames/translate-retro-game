@@ -77,6 +77,20 @@ class Gotchas(unittest.TestCase):
                 qa_gate.init(man, [d], "*.png")
             self.assertEqual(qa_gate.read_manifest(man)["sheet"][2], 100)
 
+    def test_qa_gate_sees_a_new_build_behind_the_same_cue(self):  # kaitou-ranma: scope listed nothing after a change
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "g.cue").write_text('FILE "g (Track 1).bin" BINARY\n  TRACK 01 MODE2/2352\nFILE "g (Track 2).bin" BINARY\n')
+            for n in (1, 2):
+                (d / f"g (Track {n}).bin").write_bytes(b"one")
+            (d / "tour").mkdir()
+            (d / "tour/a_sheet.png").write_bytes(b"x")
+            man = str(d / "manifest.tsv")
+            qa_gate.init(man, [str(d / "tour")], "*sheet*.png", build=str(d / "g.cue"))
+            self.assertEqual(qa_gate.stale_sheets(man), {})
+            (d / "g (Track 2).bin").write_bytes(b"two")
+            self.assertIn("a_sheet", qa_gate.stale_sheets(man))
+
     @unittest.skipUnless(os.name == "nt", "Windows handles")
     def test_dead_stdin_does_not_stop_captured_calls(self):  # 19 of 22 failed phase checks were this WinError 6
         import msvcrt

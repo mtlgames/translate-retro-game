@@ -59,6 +59,21 @@ def sha1(path):
     return h.hexdigest()
 
 
+def build_files(path):
+    """The build's files: a .cue only names its tracks, so it reads the same for every build of the disc."""
+    if not path.lower().endswith(".cue") or not os.path.exists(path):
+        return [path]
+    with open(path, encoding="utf-8", errors="replace") as f:
+        tracks = re.findall(r'(?im)^\s*FILE\s+"?(.+?)"?\s+\w+\s*$', f.read())
+    return [path] + [os.path.join(os.path.dirname(path), t) for t in tracks]
+
+
+def build_sha1(path):
+    """One hash per build: the file's own, or for a .cue that of its files' hashes."""
+    all_ = [sha1(p) for p in build_files(path)]
+    return all_[0] if len(all_) == 1 else hashlib.sha1("".join(all_).encode()).hexdigest()
+
+
 def recorded_build(manifest):
     """(sha1, absolute path) from MANIFEST.build, or None. The path is stored relative to the manifest."""
     try:
@@ -126,7 +141,7 @@ def stale_sheets(manifest, m=None):
     if rec is None:
         return {}
     digest, path = rec
-    now = sha1(path)
+    now = build_sha1(path)
     m = m or read_manifest(manifest)
     old = {i: r[3] or digest for i, r in m.items() if (r[3] or digest) != now}
     if not old:
@@ -184,7 +199,7 @@ def waive(manifest, reason):
     if rec is None or not reason.strip():
         print("waive needs a reason and a manifest whose init recorded --build")
         return 1
-    now = sha1(rec[1])
+    now = build_sha1(rec[1])
     with open(manifest + ".waive", "w", encoding="utf-8", newline="\n") as f:
         f.write(f"{now}\t{reason.strip()}\n")
     print(f"waived for build {now[:8]}")
@@ -283,7 +298,7 @@ def init(manifest, dirs, pattern, build=None, scope=None, new_round=False, exclu
         print(f"--build: {build} does not exist")
         return 1
     prev = (recorded_build(manifest) or ("",))[0]
-    bh, bt = (sha1(build), os.path.getmtime(build)) if build else ("", 0)
+    bh, bt = (build_sha1(build), max(map(os.path.getmtime, filter(os.path.exists, build_files(build))))) if build else ("", 0)
     for i, row in known.items():
         h = sha1(row[0])
         if h != row[1]:
