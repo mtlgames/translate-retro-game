@@ -837,12 +837,15 @@ def launch_pcsx(a, rom, g, rundir):
     shutil.copy(src_card, card)
     g["RINGDIR"] = os.path.join(rundir, "ring").replace("\\", "/") + "/"
     os.makedirs(g["RINGDIR"])
-    g["DEBUGGER"] = bool(g.get("QA_RANGES") or a.hook)  # read hooks are breakpoints: debugger + interpreter
+    g["DEBUGGER"] = bool(g.get("QA_RANGES") or a.hook)  # read hooks are breakpoints: they need the debugger
     lua = os.path.join(rundir, "humanqa_live.lua")
     write_lua(lua, lua_head(g, a.var), "pcsx_lib.lua", "humanqa_pcsx.lua", a.hook)
     bios = os.environ.get("PSX_BIOS") or next(iter(sorted(glob.glob(os.path.join("tools", "bios", "scph*.bin")))), None)
     cmd = [exe, "-portable", "-noupdate", "-run", "-fastboot", "-loadiso", rom, "-dofile", lua, "-memcard1", card]
-    cmd += ["-debugger", "-interpreter"] if g["DEBUGGER"] else ["-no-debugger", "-dynarec"]
+    # as emu.py: the QA fork runs hooks under the dynarec; stock needs the interpreter (half speed or less)
+    fork = (emulator_id("psx", exe) or {}).get("fork")
+    cmd += ["-debugger" if g["DEBUGGER"] else "-no-debugger",
+            "-interpreter" if g["DEBUGGER"] and not fork else "-dynarec"]
     if bios:
         cmd += ["-bios", os.path.abspath(bios)]
     main = os.path.splitext(exe)[0] + ".main"  # the real binary behind the ShellExecute launcher: its pid owns the window
