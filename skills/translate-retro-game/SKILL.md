@@ -120,6 +120,7 @@ When the user wants to play a build (SNES, GBA, NDS, PS1, PS2) and point at prob
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
 | `iso9660.py`, `cpk.py`, `gim.py`, `sfo.py`, `showgim.py`, `typeset.py`, `jpscan.py` | PSP / disc image work (`references/platform-psp.md`) |
 | `patchaudit.py` | Fails a release patch (BPS or xdelta) that carries original data, verbatim or re-encrypted/re-encoded, or a plain PSP EBOOT; names the files. release.py runs it |
+| `moviesound.py` | Decodes a movie's sound in the original and the patched build and compares it every half second, whole length, nothing played aloud: static, silence, cut or shifted sound fails with the seconds |
 | `bps.py`, `romdiff.py`, `tbl.py`, `ndsrom.py` | Patch + re-apply check, SNES checksum; writes outside allowed ranges; table codec; byte-exact ndspy save (copy into `tools/`) |
 | `assets/batches.py`, `assets/release.py` | Copy into `tools/`: translation batches and text lint; release chain |
 | `clean.py` | After a release: free the disk, keeping the records the next release's gates read (`references/pipeline.md` §Release) |
