@@ -220,6 +220,21 @@ class Release(Base):
                 (self.repo / "build/game.nds").write_bytes(rom)
                 self.assertEqual(bool(self.rel.menu_title(None)), stops, title)
 
+    def test_console_freeze_gates_are_for_nds_only(self):  # Dun-Dam v1.0 froze on consoles, not in DeSmuME
+        for name in ("qa_gate", "page_shots"):
+            self.addCleanup(setattr, self.rel, name, getattr(self.rel, name, None))
+        self.rel.tour = self.rel.pages = lambda _: None
+        del self.rel.STEPS["nullread"], self.rel.STEPS["melonds"]     # an older CONFIG under the new code
+        self.assertIsNone(self.release("--version", "1.0")[0])        # .sfc: not even asked for
+        (self.repo / "rom/game.nds").write_bytes((self.repo / "rom/game.sfc").read_bytes())
+        self.rel.ORIGINAL, self.rel.BUILT = "rom/game.nds", "build/game_en.nds"
+        self.rel.STEPS["build"] = [sys.executable, "-c", "open('build/game_en.nds', 'wb').write(bytes(0x1000))"]
+        for step in ("nullread", "melonds"):
+            self.assertIn(f"stopped at {step}: STEPS['{step}'] is not filled in", self.release("--version", "2.0")[0])
+            self.rel.STEPS[step] = [sys.executable, "-c", "raise SystemExit(1)"]
+            self.assertIn(f"stopped at {step}: exit 1", self.release("--version", "2.0")[0])
+            self.rel.STEPS[step] = []
+
     def test_gates_stop_the_chain(self):
         (self.repo / "docs").mkdir()
         (self.repo / "docs/polish.md").write_text("- [x] done\n- [ ] title logo\n")
