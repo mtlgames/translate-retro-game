@@ -41,6 +41,7 @@ MESEN / DESMUME / PCSX_REDUX / PPSSPP_HEADLESS.
 Emulators run at idle priority, at most env EMU_SLOTS at once machine-wide (default half the cores; emu.py,
 play.py, psp.py, scene_states.py share them): a run past the limit prints "waiting for a free emulator slot" and queues.
 On Windows, env EMU_CPU_CAP=1..99 hard-caps combined headless emulator CPU usage to that percentage (0/100 = uncapped).
+Env NULLREAD=DIR (set by nullread.py) loads probes/nullread.lua into every NDS run and writes its hits to DIR.
 Paths may be Git Bash style (/c/Users/...): they are read as C:/Users/... on Windows.
 --selfcheck (once per new emulator, before any edits): boots ROM twice to --frames (default 900), once pressing Start
 (or --mash-key) there, and exits 1 unless both pass --smoke, the Start run's final frame differs from the idle one (input reaches the
@@ -71,6 +72,7 @@ import sheet as sheetmod  # noqa: E402
 SYSTEMS = {".sfc": "snes", ".smc": "snes", ".gba": "gba", ".nds": "nds",
            ".cue": "psx", ".bin": "psx", ".iso": "psx", ".chd": "psx", ".cso": "psp"}
 EXE = {"snes": ("MESEN", "Mesen.exe"), "gba": ("MESEN", "Mesen.exe"), "nds": ("DESMUME", "DeSmuME*.exe"),
+       "melonds": ("MELONDS", "melonDS.exe"),  # melon.py
        "psx": ("PCSX_REDUX", "pcsx-redux.exe"),
        "ps2": ("PCSX2_HEADLESS", "pcsx2-headless" + (".exe" if os.name == "nt" else ""))}
 LIB = {"snes": "mesen_lib.lua", "nds": "desmume_lib.lua", "psx": "pcsx_lib.lua", "ps2": "pcsx2_lib.lua"}
@@ -607,6 +609,10 @@ def run(a):
     if side and not a.emu and os.path.isfile(os.path.join(os.path.dirname(exe), side)):
         exe = os.path.join(os.path.dirname(exe), side)
     headless = os.path.basename(exe).lower() in (HEADLESS, DS_HEADLESS, PS2_HEADLESS)
+    nulls = system == "nds" and os.environ.get("NULLREAD")
+    if nulls:  # hooks that must fire need the interpreter, ~4x slower
+        a.debugger, a.timeout = True, a.timeout * 4
+        a.script = (a.script or []) + [os.path.join(HERE, "lua", "probes", "nullread.lua")]
     native = headless and not (a.script or a.var)  # --script/--var run the Lua driver library instead
     tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
     if system == "nds" and not headless and os.path.normcase(os.path.realpath(exe)).startswith(tmp):
@@ -830,6 +836,13 @@ def run(a):
     # rom: a tour script defaulting to the original ROM ran two "English" tours on Japanese, reported all ok (tybo)
     print(f"exit {rc}  shots {len(shots)}  final {'yes' if os.path.exists(final) else 'NO'}  rom {os.path.basename(rom)}"
           f"  dir {out}")
+    if nulls:  # copied out now: tours move and delete their run folders
+        lines, log = [], os.path.join(out, "log.txt")
+        if os.path.exists(log):
+            with open(log, encoding="utf-8", errors="replace") as f:
+                lines = [ln for ln in f if ln.startswith(("NULLREAD", "NULLWRITE"))]
+        with open(os.path.join(nulls, f"{time.time_ns()}_{p.pid}.txt"), "w", encoding="utf-8") as f:
+            f.writelines([f"{rc}\t{out}\n", *lines])
     if rc == 124:
         print("timeout: raise --timeout, shorten the route, or check the route reaches its end" + hungry)
     if rc == 0 and a.smoke:

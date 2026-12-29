@@ -48,6 +48,12 @@ TARGETS = {
         ("linux", "x64"): r"-anylinux-x86_64\.AppImage$", ("linux", "arm64"): r"-anylinux-aarch64\.AppImage$",
         ("macos", "x64"): r"PPSSPPSDL-macOS-.*\.zip$", ("macos", "arm64"): r"PPSSPPSDL-macOS-.*\.zip$"},
      "ppsspp.org/downloads.html"),
+    # what melon.py drives (Windows); elsewhere for playing the opening by hand
+    "melonds": ("melonDS-emu/melonDS", {
+        ("windows", "x64"): r"-windows-x86_64\.zip$", ("windows", "arm64"): r"-windows-x86_64\.zip$",
+        ("linux", "x64"): r"-appimage-x86_64\.zip$", ("linux", "arm64"): r"-appimage-aarch64\.zip$",
+        ("macos", "x64"): r"-macOS-universal\.zip$", ("macos", "arm64"): r"-macOS-universal\.zip$"},
+                "github.com/melonDS-emu/melonDS/releases"),
     # what psp.py drives (no window, states by path, stepping by emulated time); one install per machine, see psp.SHARED
     "ppsspp-headless": ("mtlgames/ppsspp", {("windows", "x64"): r"-win64\.zip$", ("windows", "arm64"): r"-win64\.zip$"},
                         "github.com/mtlgames/ppsspp/releases (the QA fork is Windows x64 only; elsewhere build `agent-qa`, see QA-FORK.md)"),

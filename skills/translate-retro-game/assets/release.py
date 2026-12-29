@@ -4,7 +4,7 @@
 
 Stops at the first failure: build, tests, smoke, jp_left, qa_gate on every work/qa/**/manifest.tsv, 4 page
 screenshots committed in docs/screenshots/, textcover, boxes, docs/polish.md and docs/bugs.md all ticked,
-NDS menu title in English, README.md filled in, debug off, patch, re-apply to the clean original, patchaudit (no original data in the patch), zip (patch + README).
+NDS menu title in English, NDS console freezes (nullread, melonDS), README.md filled in, debug off, patch, re-apply to the clean original, patchaudit (no original data in the patch), zip (patch + README).
 Copied from the skill's assets/release.py: fill in the CONFIG section; the rest is shared.
 """
 import argparse, filecmp, glob, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile, zlib
@@ -32,6 +32,9 @@ STEPS = {
     "jp_left": None,    # PY + ["{scripts}/jp_left.py", BUILT, "--orig", ORIGINAL, "--tbl", "tbl/jp.tbl", "--known", "docs/jp_kept.txt"]
     "textcover": None,  # PY + ["{scripts}/textcover.py", "work/qa/cover", "build/strings.tsv", "--waive", "docs/text_unshown.tsv"]
     "boxes": None,      # PY + ["{scripts}/boxes.py", "build/text.tsv", "docs/boxes.tsv"]
+    # The next two are read for .nds builds only (references/platform-nds.md §Console-only freezes)
+    "nullread": None,   # PY + ["{scripts}/nullread.py", ORIGINAL, BUILT, "tools/tour.py --rom {rom} --out {out}"]
+    "melonds": None,    # PY + ["{scripts}/melon.py", BUILT, "--route", "tools/routes/opening.txt"]
     "debug_off": None,  # a command that exits 1 when the debug tool is compiled into BUILT
     "finalize": [],     # SNES: PY + ["{scripts}/bps.py", "snes-checksum", BUILT] (checksum in the release, not the build)
 }
@@ -56,7 +59,7 @@ def sums(path):
 
 
 def run(name, scripts):
-    cmd = STEPS[name]
+    cmd = STEPS.get(name)
     if cmd is None:
         return f"STEPS[{name!r}] is not filled in: set its command, or [] if this game has none"
     if not cmd:
@@ -199,7 +202,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", required=True, help="X.Y, used in the file names")
     ap.add_argument("--force", action="store_true", help="overwrite this version's existing release files")
-    ap.add_argument("--skip-tour", action="store_true", help="skip the qa_gate and page_shots checks, for iteration only: not a release")
+    ap.add_argument("--skip-tour", action="store_true", help="skip the qa_gate, page_shots, nullread and melonds checks, for iteration only: not a release")
     a = ap.parse_args(argv)
     out_dir = ROOT / "release"
     stem = f"{GAME}_v{a.version}"
@@ -215,6 +218,8 @@ def main(argv=None):
     chain += [(n, lambda s, n=n: run(n, s)) for n in ("textcover", "boxes")]
     chain += [("polish", polish), ("menu_title", menu_title), ("readme", readme), ("debug_off", lambda s: run("debug_off", s)),
               ("finalize", lambda s: run("finalize", s))]
+    if images()[0][1].lower().endswith(".nds") and not a.skip_tour:  # last: minutes of play, on the image that ships
+        chain += [(n, lambda s, n=n: run(n, s)) for n in ("nullread", "melonds")]
     for name, step in chain:
         print(f"== {name}", flush=True)
         err = step(scripts)

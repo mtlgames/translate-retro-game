@@ -51,6 +51,7 @@ def queued(log):
 def run_cmd(cmd, log, timeout):
     """Run cmd with output to `log`; return its exit code, or 124 after killing it at `timeout` seconds.
     Time queued for an emulator slot (other projects' runs hold them) doesn't count."""
+    timeout *= 4 if os.environ.get("NULLREAD") else 1  # like emu.py's own
     with open(log, "wb") as f:
         proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT)
         end = time.time() + timeout
