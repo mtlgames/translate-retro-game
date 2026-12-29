@@ -1,5 +1,6 @@
 """nullread.py and melon.py, the NDS console-freeze gates: no ROM, no emulator."""
 import contextlib
+import hashlib
 import io
 import sys
 import tempfile
@@ -63,6 +64,19 @@ class Melon(unittest.TestCase):
         self.assertIn("same picture", melon.verdict("", moving + [moving[0]] * 6))
         self.assertIsNone(melon.verdict("", moving + [moving[0]] * 5))
         self.assertIn("too short", melon.verdict("", moving[:3]))
+
+    def test_a_clean_run_passes_only_once_looked_at(self):  # Houkago Shounen: a route stuck at the name entry ran clean
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            d = Path(d)
+            (d / "a.nds").write_bytes(b"rom")
+            (d / "r.txt").write_text("6 a\n30 -\n")
+            args = [str(d / "a.nds"), "--route", str(d / "r.txt"), "--out", str(d)]
+            self.assertEqual(melon.main([*args, "--confirm"]), 2)      # nothing played yet
+            steps = [[6, "a"], [30, "-"]] + [[6, "a"], [54, "-"]] * 60
+            (d / "clean.txt").write_text(hashlib.sha1(b"rom" + repr(steps).encode()).hexdigest())
+            self.assertEqual([melon.main(args), melon.main([*args, "--confirm"]), melon.main(args)], [2, 0, 0])
+            (d / "a.nds").write_bytes(b"new build")
+            self.assertEqual(melon.main([*args, "--confirm"]), 2)
 
 
 if __name__ == "__main__":

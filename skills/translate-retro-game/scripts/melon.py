@@ -6,10 +6,11 @@ The route is emu.py's (buttons and t<x>,<y> touches): from power-on, no save, in
 pressed every --mash frames for --tail frames, to page through that dialogue. Windows only; needs `fetch_emu.py melonds`
 (tools/melonds/, else env MELONDS). JIT off, new game, idle priority, one emulator slot; needs no focus.
 
-Exit 0: no abort and a moving picture (kept in OUT/passed.txt: the same build and route aren't played twice). Look at
-OUT/last.png: it must show dialogue, or the route proved nothing. 1: melonDS logged an ARM9 abort, or the last 6 shots
-(60 frames apart) are the same picture. 2: it could not run. After a 1, play ORIGINAL the same way: if that fails too,
-the route or the game itself is the cause.
+Exit 1: melonDS logged an ARM9 abort, or the last 6 shots (60 frames apart) are the same picture. Play ORIGINAL the same
+way: if that fails too, the route or the game itself is the cause. 2: it could not run, or it ran clean and nobody has
+looked yet: open OUT/last.png, and only if it shows dialogue run the same command with --confirm. A route that stopped
+at a name entry runs clean too, and proves nothing. 0: confirmed for this build and route (OUT/passed.txt; not replayed).
+melonDS loads slower than DeSmuME: a route made there may need longer waits; OUT/f*.png show where it slipped.
 """
 import argparse
 import hashlib
@@ -29,8 +30,9 @@ KEYS = {"a": (0x41, 65, "A"), "b": (0x42, 66, "B"), "x": (0x58, 88, "X"), "y": (
         "r": (0x52, 82, "R"), "select": (0x53, 83, "Select"), "start": (0x0D, 16777220, "Start"),
         "left": (0x25, 16777234, "Left"), "up": (0x26, 16777235, "Up"), "right": (0x27, 16777236, "Right"),
         "down": (0x28, 16777237, "Down")}
-FPS, EVERY, STILL = 180, 60, 6
+FPS, EVERY, STILL = 120, 60, 6
 W, H = 256, 384
+LOOK = "look at {}: if it shows dialogue, run this again with --confirm"
 # SDL's gamepad scan hung melonDS before its window opened (a device that didn't answer); a run takes no pad input anyway
 NO_PADS = dict.fromkeys(("SDL_DIRECTINPUT_ENABLED", "SDL_XINPUT_ENABLED", "SDL_JOYSTICK_HIDAPI", "SDL_JOYSTICK_RAWINPUT"), "0")
 CONFIG = """LimitFPS = true
@@ -145,9 +147,9 @@ def play(win, proc, steps, out):
     """Frames are counted from the speed in the title, so a busy machine doesn't outrun the route. The shots' rows."""
     frame, due, shots = 0.0, EVERY, []
     for n, spec in steps:
-        end = frame + n
+        end, held = frame + n, time.time() + (0.1 if spec != "-" else 0)     # shorter presses were lost in a stutter
         win.press(spec, True)
-        while frame < end:
+        while frame < end or time.time() < held:
             began = time.time()
             time.sleep(min(0.05, max(0.015, (end - frame) / FPS)))
             frame += (time.time() - began) * win.fps()
@@ -181,16 +183,29 @@ def main(argv=None):
     ap.add_argument("--mash", type=int, default=60)
     ap.add_argument("--tail", type=int, default=3600)
     ap.add_argument("--out", type=Path, default=Path("work/melonds"))
+    ap.add_argument("--confirm", action="store_true", help="OUT/last.png of the clean run was looked at and shows dialogue")
     a = ap.parse_args(argv)
     steps = emu.read_route(a.route) + [[6, "a"], [max(1, a.mash - 6), "-"]] * (a.tail // a.mash)
     odd = {b for _, spec in steps for b in spec.split("+")} - {"-", *KEYS}
     if any(not re.fullmatch(r"t\d+,\d+", b) for b in odd):
         sys.exit(f"melon.py: unknown buttons in {a.route}: {' '.join(sorted(odd))}")
     out = a.out.resolve()
-    passed, stamp = out / "passed.txt", hashlib.sha1(a.rom.read_bytes() + repr(steps).encode()).hexdigest()
+    passed, clean = out / "passed.txt", out / "clean.txt"
+    stamp = hashlib.sha1(a.rom.read_bytes() + repr(steps).encode()).hexdigest()
     if passed.is_file() and passed.read_text(encoding="utf-8") == stamp:
-        print(f"melon.py: {a.rom.name} passed before on this route ({passed})")
+        print(f"melon.py: {a.rom.name} passed on this route ({passed})")
         return 0
+    if clean.is_file() and clean.read_text(encoding="utf-8") == stamp:
+        if a.confirm:
+            clean.replace(passed)
+            print(f"melon.py: ok, {a.rom.name} plays into the first dialogue")
+            return 0
+        print(f"melon.py: ran clean before; {LOOK.format(out / 'last.png')}")
+        return 2
+    if a.confirm:
+        print("melon.py: nothing to confirm: no clean run of this build on this route yet")
+        return 2
+    clean.unlink(missing_ok=True)
     if os.name != "nt":
         print("melon.py: Windows only: play the opening by hand in melonDS with the JIT off")
         return 2
@@ -232,12 +247,12 @@ def main(argv=None):
     if last:
         shutil.copy(last[-1], out / "last.png")
     why = verdict((out / "log.txt").read_text(encoding="utf-8", errors="replace"), shots)
-    print(f"melon.py: {'FAIL, ' + why if why else 'ok'}: {a.rom.name}, {sum(n for n, _ in steps)} frames in "
-          f"{time.time() - began:.0f} s; look at {out / 'last.png'}")
+    print(f"melon.py: {'FAIL, ' + why if why else 'ran clean'}: {a.rom.name}, {sum(n for n, _ in steps)} frames in "
+          f"{time.time() - began:.0f} s; {'see ' + str(out) if why else LOOK.format(out / 'last.png')}")
     if why:
         return 1
-    passed.write_text(stamp, encoding="utf-8")
-    return 0
+    clean.write_text(stamp, encoding="utf-8")
+    return 2
 
 
 if __name__ == "__main__":
