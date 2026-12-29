@@ -8,7 +8,7 @@ pressed every --mash frames for --tail frames, to page through that dialogue. Wi
 
 Exit 1: melonDS logged an ARM9 abort, or the last 6 shots (60 frames apart) are the same picture. Play ORIGINAL the same
 way: if that fails too, the route or the game itself is the cause. 2: it could not run, or it ran clean and nobody has
-looked yet: open OUT/last.png, and only if it shows dialogue run the same command with --confirm. A route that stopped
+looked yet: open OUT/look.png, and only if it shows dialogue run the same command with --confirm. A route that stopped
 at a name entry runs clean too, and proves nothing. 0: confirmed for this build and route (OUT/passed.txt; not replayed).
 melonDS loads slower than DeSmuME: a route made there may need longer waits; OUT/f*.png show where it slipped.
 """
@@ -82,7 +82,7 @@ class Window:
             f = getattr(lib, name)
             f.restype, f.argtypes = res, args
         self.user.SetProcessDPIAware()      # else shots are cropped and touches miss at 125 % display scaling
-        self.hwnd, end = None, time.time() + 60
+        self.hwnd, end = None, time.time() + 300        # at idle priority on a full machine 60 s was too short
         while not self.hwnd and time.time() < end and proc.poll() is None:
             time.sleep(0.3)
             self.hwnd = self.find(proc.pid)
@@ -183,7 +183,7 @@ def main(argv=None):
     ap.add_argument("--mash", type=int, default=60)
     ap.add_argument("--tail", type=int, default=3600)
     ap.add_argument("--out", type=Path, default=Path("work/melonds"))
-    ap.add_argument("--confirm", action="store_true", help="OUT/last.png of the clean run was looked at and shows dialogue")
+    ap.add_argument("--confirm", action="store_true", help="OUT/look.png (12 shots of its last minute) was looked at and shows dialogue")
     a = ap.parse_args(argv)
     steps = emu.read_route(a.route) + [[6, "a"], [max(1, a.mash - 6), "-"]] * (a.tail // a.mash)
     odd = {b for _, spec in steps for b in spec.split("+")} - {"-", *KEYS}
@@ -200,7 +200,7 @@ def main(argv=None):
             clean.replace(passed)
             print(f"melon.py: ok, {a.rom.name} plays into the first dialogue")
             return 0
-        print(f"melon.py: ran clean before; {LOOK.format(out / 'last.png')}")
+        print(f"melon.py: ran clean before; {LOOK.format(out / 'look.png')}")
         return 2
     if a.confirm:
         print("melon.py: nothing to confirm: no clean run of this build on this route yet")
@@ -243,12 +243,12 @@ def main(argv=None):
     finally:
         slot.close()
         shutil.rmtree(run, ignore_errors=True)
-    last = sorted(out.glob("f*.png"))
-    if last:
-        shutil.copy(last[-1], out / "last.png")
+    saved = [sheet.read_png(str(p)) for p in sorted(out.glob("f*.png"))[::-5][:12]]  # the last shot alone was often a fade
+    if saved:
+        sheet.sheet(saved[::-1], 6, str(out / "look.png"))
     why = verdict((out / "log.txt").read_text(encoding="utf-8", errors="replace"), shots)
     print(f"melon.py: {'FAIL, ' + why if why else 'ran clean'}: {a.rom.name}, {sum(n for n, _ in steps)} frames in "
-          f"{time.time() - began:.0f} s; {'see ' + str(out) if why else LOOK.format(out / 'last.png')}")
+          f"{time.time() - began:.0f} s; {'see ' + str(out) if why else LOOK.format(out / 'look.png')}")
     if why:
         return 1
     clean.write_text(stamp, encoding="utf-8")
