@@ -810,6 +810,13 @@ class ProjectGotchasDec2026(unittest.TestCase):
             self.assertIsNone(scene_states.regen(a, "ds0", ("dom1:a>b", 1, 1, None)))
             self.assertEqual(sorted(x for x in os.listdir(d) if x != "_run"), ["dom1%3Aa%3Eb.ds0", "dom1%3Aa%3Eb.png"])
 
+    def test_a_cut_verdict_time_row_is_ignored(self):
+        # motto-nuga-cel: two gate runs at once left a cut row, and every later check died unpacking it
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "s1.tsv").write_text("x\tok\t\n", encoding="utf-8")
+            Path(d, ".mtimes").write_text("s1.tsv\t12ab", encoding="utf-8")
+            self.assertEqual(qa_gate.read_verdicts(d)["x"][0], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -225,8 +225,9 @@ def read_verdicts(vdir):
     seen_path, seen = os.path.join(vdir, ".mtimes"), {}
     if os.path.exists(seen_path):
         for line in open(seen_path, encoding="utf-8"):
-            name, digest, mt = line.rstrip("\n").split("\t")
-            seen[name] = (digest, float(mt))
+            r = line.rstrip("\n").split("\t")
+            if len(r) == 3 and r[2]:  # a row cut by a gate run at the same moment: that file's own time counts again
+                seen[r[0]] = (r[1], float(r[2]))
     times = {}
     for f in glob.glob(os.path.join(vdir, "**", "*.tsv"), recursive=True):
         name, digest = os.path.relpath(f, vdir).replace("\\", "/"), sha1(f)
