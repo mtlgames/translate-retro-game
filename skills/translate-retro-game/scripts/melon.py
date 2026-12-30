@@ -221,25 +221,27 @@ def main(argv=None):
         fps=FPS, keys="\n".join(f"{name} = {qt}" for _, qt, name in KEYS.values())), encoding="utf-8")
     slot, began = emu.emu_slot(), time.time()
     try:
-        with open(out / "log.txt", "wb") as log:
-            proc = subprocess.Popen([run / "melonDS.exe", "-b", "always", run / "game.nds"], cwd=run, stdout=log,
-                                    stderr=log, stdin=subprocess.DEVNULL, creationflags=emu.LOW_PRIORITY,
-                                    env=os.environ | NO_PADS)
-            emu.kill_with_us(proc.pid)
-            print(f"melonDS pid {proc.pid}", flush=True)
-            try:
-                win = Window(proc)
-                if not win.hwnd:
-                    print(f"melon.py: melonDS opened no window (exit {proc.poll()}), see {out / 'log.txt'}")
-                    return 2
-                shots = play(win, proc, steps, out)
-                win.close()                           # a kill loses the end of its log, the abort line included
-                proc.wait(20)
-            except subprocess.TimeoutExpired:
-                pass
-            finally:
-                proc.kill()
-                proc.wait()
+        log = emu.CappedLog(out / "log.txt")
+        proc = subprocess.Popen([run / "melonDS.exe", "-b", "always", run / "game.nds"], cwd=run, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=emu.LOW_PRIORITY,
+                                env=os.environ | NO_PADS)
+        emu.kill_with_us(proc.pid)
+        log.copy(proc.stdout)
+        print(f"melonDS pid {proc.pid}", flush=True)
+        try:
+            win = Window(proc)
+            if not win.hwnd:
+                print(f"melon.py: melonDS opened no window (exit {proc.poll()}), see {out / 'log.txt'}")
+                return 2
+            shots = play(win, proc, steps, out)
+            win.close()                               # a kill loses the end of its log, the abort line included
+            proc.wait(20)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            proc.kill()
+            proc.wait()
+            log.close()
     finally:
         slot.close()
         shutil.rmtree(run, ignore_errors=True)
