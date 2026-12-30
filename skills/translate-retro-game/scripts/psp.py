@@ -144,6 +144,16 @@ def _selftest():
         def _send(self, op, p): self.sent.append(json.loads(p)['event'])
     r = Run.__new__(Run); r.ws = FakeWS()
     assert r.wait_stop(1_000_000) == {'event': 'cpu.stepping'} and r.ws.sent == ['cpu.stepping'] and r.ws.s.t == 30
+    class SlowWS(FakeWS):   # a busy machine: the hop takes longer than the socket's timeout, the clock moves all the time
+        def __init__(self, step): self.s = Sock(); self.s.t = 0.2; self.sent = []; self.step = step
+        def wait(self, ev): time.sleep(0.05); return super().wait(ev)
+        def call(self, ev): self.us += self.step; return {'stepping': False, 'us': self.us}
+    r.ws = SlowWS(100_000)
+    assert r.wait_stop(1_000_000) == {'event': 'cpu.stepping'}
+    for step, r.end in ((0, r.end), (1, time.time() + 0.4)):   # a clock that stands still; --timeout runs out
+        r.ws = SlowWS(step)
+        try: r.wait_stop(1_000_000); raise AssertionError('no timeout')
+        except socket.timeout: pass
     print('selftest ok')
 
 def free_port():
@@ -167,6 +177,7 @@ def seed_saves(ms, sav):
 
 class Run:
     """One PPSSPPHeadless process, stopped at the entry point (or at the loaded state) until run_to()."""
+    end = float('inf')   # main(): the time its --timeout runs out
     def __init__(self, emu, iso, out, state=None, memstick=None, extra=()):
         self.out = out; os.makedirs(out, exist_ok=True)
         self.port = free_port()
@@ -215,16 +226,18 @@ class Run:
         """Wait for cpu.stepping after a runUntilTime to TARGET (us). PPSSPPHeadless can run past the target without
         ever stopping while every game thread waits (a text box waiting for a button): it looks like a game hang
         until the socket times out. Poll the clock and stop the CPU ourselves once it is past the target (the frame
-        then lands late)."""
-        old = self.ws.s.gettimeout(); deadline = time.time() + (old or 1e9)
+        then lands late). Give up when the clock stood still for the socket's timeout, or at self.end: on a full machine
+        a long hop takes minutes and is no hang."""
+        old = self.ws.s.gettimeout(); deadline = time.time() + (old or 1e9); seen = None
         try:
             while True:
                 self.ws.s.settimeout(1)
                 try: return self.ws.wait('cpu.stepping')
                 except socket.timeout:   # bytes already read stay in ws.buf: the next wait resumes the frame
-                    if time.time() > deadline: raise
+                    if time.time() > min(deadline, self.end): raise
                 self.ws.s.settimeout(old)
                 st = self.ws.call('cpu.status')
+                if st['us'] != seen: seen = st['us']; deadline = time.time() + (old or 1e9)
                 if not st['stepping'] and st['us'] >= target:
                     self.ws._send(1, json.dumps({'event': 'cpu.stepping'}).encode())
         finally:
@@ -277,7 +290,7 @@ def main(argv=None):
         if a.sav: seed_saves(ms, a.sav)
         run = Run(emu, a.iso, a.out, a.state, memstick=ms, extra=a.emu_arg)
         t_start = time.time()   # after Run(): it can queue for minutes for an emulator slot
-        run.ws.s.settimeout(a.timeout)
+        run.ws.s.settimeout(a.timeout); run.end = t_start + a.timeout
         for f, shoot, keys in plan(steps, frames, shots):
             run.run_to(f)
             if shoot: run.shot(f'f{f:06d}.png')
