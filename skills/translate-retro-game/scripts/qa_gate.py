@@ -36,7 +36,7 @@ check  exit 1 unless every manifest id has a current verdict "ok" or "fixed", an
        --polish also fails while the polish file has an unticked "- [ ]" line.
 verdict turns a reviewer's report into a verdict file: its "id<TAB>ok|issue<TAB>note" lines if it has any (visual
        QA), else one line for OUT's name from "### Assessment" (ok/Approved, issue/Needs fixes; any Critical or
-       Important finding makes it issue). With --polish, appends each Minor finding as "- [ ] <finding>".
+       Important finding makes it issue), dated as the report: one written before the last change doesn't count. With --polish, appends each Minor finding as "- [ ] <finding>".
 waive  accepts the current build without a new tour, for a hotfix whose scenes were re-checked some other way. The
        reason is recorded in MANIFEST.waive and holds for this exact build only.
 Each visual-QA subagent writes its own verdicts/<chunk>.tsv with its file-write tool, so parallel reviewers never
@@ -400,8 +400,9 @@ def check(manifest, vdir, polish=None):
         print(f"UNTICKED    {polish}:{n}  {line}")
     for i in moved[:50]:
         print(f"CHANGED     {i}  {m[i][0]}  (sheet differs from init: re-run init, then review it)")
+    old = read_verdicts(vdir) if missing else {}
     for i in missing[:50]:
-        print(f"NO VERDICT  {i}  {m[i][0]}")
+        print(f"NO VERDICT  {i}  {m[i][0]}" + ("  (changed after its last review: review it again)" if i in old else ""))
     for i, (verdict, note, where, _) in bad:
         print(f"{verdict.upper():10s}  {i}  {note}  ({where})")
     stale = stale_sheets(manifest, m)
@@ -444,6 +445,7 @@ def verdict(report, out, polish=None):
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(rows) + "\n")
+    os.utime(out, (os.path.getmtime(report),) * 2)  # a report from before the last change read other text: no verdict on it
     forget_time(out)
     minors = sections.get("minor", [])
     if polish:
@@ -536,9 +538,10 @@ def _selftest():
         ch, rep, vf = os.path.join(d, "story"), os.path.join(d, "r.md"), os.path.join(d, "sv", "ch1.tsv")
         os.makedirs(ch)
         put(os.path.join(ch, "ch1.txt"), b"one")
-        put(rep, "### Critical\nNone. The callbacks hold:\n- the bell\n### Minor\nNone.\n### Assessment\nok\n")
+        good = "### Critical\nNone. The callbacks hold:\n- the bell\n### Minor\nNone.\n### Assessment\nok\n"
         sman = os.path.join(d, "s.tsv")
         init(sman, [ch], "*.txt")
+        put(rep, good)
         assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 0
         put(os.path.join(ch, "ch1.txt"), b"two")
         time.sleep(0.05)
@@ -546,9 +549,12 @@ def _selftest():
         assert check(sman, os.path.dirname(vf)) == 1  # the old verdict does not cover the new text
         put(vf, open(vf, "rb").read())
         assert check(sman, os.path.dirname(vf)) == 1  # nor does a copy of it
+        assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 1  # nor the old report recorded again
         time.sleep(0.05)
+        put(rep, good)
         assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 0  # a re-review in the same words does
         for bad in ("None of the callbacks survive.", "1. ch1:4 wrong speaker"):
+            time.sleep(0.05)
             put(rep, f"### Critical\n{bad}\n### Assessment\nok\n")
             assert verdict(rep, vf) == 0 and check(sman, os.path.dirname(vf)) == 1
         import contextlib, io
