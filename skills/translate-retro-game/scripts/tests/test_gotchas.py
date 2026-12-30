@@ -786,6 +786,15 @@ class ProjectGotchasDec2026(unittest.TestCase):
                 psp.main(["g.iso", "--out", d, "--frames", "60", "--shot-every", "10", "--timeout", "40"])
             self.assertEqual(e.exception.code, want)
 
+    def test_box_gate_skips_header_rows(self):
+        # fox-junction, hexamoon, seirei-shoukan, tales-of-fandom: the header was a group with no box, so the gate failed
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "shot.png").write_bytes(b"x")
+            Path(d, "t.tsv").write_text("id\tgroup\tjp\ten\na\tmenu\tはい\tYes\n", encoding="utf-8")
+            Path(d, "b.tsv").write_text("group\twrap\tline_max\tshot\tnote\nmenu\tnone\t4\tshot.png\t\n", encoding="utf-8")
+            read = lambda n: boxes_mod.read_tsv(os.path.join(d, n), 4)
+            self.assertEqual(boxes_mod.problems(read("t.tsv"), read("b.tsv"), d), [])
+
 
 if __name__ == "__main__":
     unittest.main()

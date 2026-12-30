@@ -8,7 +8,7 @@ TEXT.tsv   one "id<TAB>group<TAB>jp<TAB>en" per string, written by the project (
            as 20 cells).
            group = the box the string is drawn in: a table column, a window type, a menu field. One string shown in
            two boxes goes in once per box (id#2), so it gets the smaller budget.
-BOXES.tsv  one "group<TAB>wrap<TAB>line_max<TAB>shot<TAB>note" per group (# comments ok):
+BOXES.tsv  one "group<TAB>wrap<TAB>line_max<TAB>shot<TAB>note" per group (# comments and a header row ok):
              self    the box breaks lines by itself every N cells, mid-word in English (the JP relies on it): store the
                      English pre-wrapped; line_max = the longest line that draws inside the box (often under N)
              stored  the box draws the stored breaks only; line_max = the longest line that draws inside the box
@@ -46,6 +46,8 @@ def read_tsv(path, ncol):
             if not line.strip() or line.startswith("#"):
                 continue
             cols = line.split("\t")
+            if not rows and cols[:2] in (["id", "group"], ["group", "wrap"]):
+                continue  # a header row read as one more group with no box
             if len(cols) < ncol:
                 sys.exit(f"{path}:{n}: {len(cols)} columns, want {ncol}")
             rows.append(cols)
