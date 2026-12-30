@@ -16,7 +16,7 @@ and fails on a blank final frame, or with --sav-flag when that field flag isn't 
 corrupted" message never reaches the field). Run dirs and proof shots: OUT/_sav/<save name>/final.png.
 Exit 1 listing every miss. Paths may be Git Bash style (/c/...).
 """
-import argparse, glob, os, shutil, subprocess, sys, time
+import argparse, glob, os, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,23 +86,29 @@ def why(rc, text, out, want_flag=True):
         return "flag not set at the end of the run"
 
 
+def filename(scene):
+    """The scene's file and folder name: "dom1:script" is none on Windows (WinError 267 on every such scene)."""
+    return re.sub(r'[<>:"/\\|?*]', lambda m: f"%{ord(m[0]):02X}", scene)
+
+
 def regen(a, ext, row):
     name, addr, val, frames = row
-    done = os.path.join(a.out, f"{name}.{ext}")
-    out = os.path.join(a.out, "_run", name)
+    file = filename(name)
+    done = os.path.join(a.out, f"{file}.{ext}")
+    out = os.path.join(a.out, "_run", file)
     stamp = os.path.join(out, "scene.txt")  # the row it was proven with
     if (a.resume and os.path.exists(done) and os.path.getmtime(done) >= max(map(os.path.getmtime, (a.rom, a.warp)))
             and os.path.exists(stamp) and open(stamp, encoding="utf-8").read() == repr(row)):
         return None  # made from this build, warp script and row by a run that was killed later
-    state = os.path.join(out, f"{name}.{ext}")
+    state = os.path.join(out, f"{file}.{ext}")
     rc, text = emu_run(a.rom, out, "--script", a.warp, "--var", f"SCENE={emu.lua_value(name)}",
                        "--var", f"SCENE_FLAG={addr}", "--var", f"SCENE_VAL={val}", "--frames", str(frames or a.frames),
                        "--state-out", state, "--smoke", *(["--debugger"] if a.debugger else []), *[x for v in a.var or [] for x in ("--var", v)])
     miss = why(rc, text, out) or (None if os.path.exists(state) else "no state written")
     if miss:
         return f"{name}: {miss} ({out})"
-    shutil.move(state, os.path.join(a.out, f"{name}.{ext}"))
-    shutil.copy(os.path.join(out, "final.png"), os.path.join(a.out, f"{name}.png"))
+    shutil.move(state, done)
+    shutil.copy(os.path.join(out, "final.png"), os.path.join(a.out, f"{file}.png"))
     with open(stamp, "w", encoding="utf-8") as f:
         f.write(repr(row))
 
@@ -111,7 +117,7 @@ def same_picture(out, rows):
     """Groups of scenes whose proof shots are identical: often a flag that was already true on an earlier screen."""
     by = {}
     for name, *_ in rows:
-        p = os.path.join(out, f"{name}.png")
+        p = os.path.join(out, f"{filename(name)}.png")
         if os.path.exists(p):
             with open(p, "rb") as f:
                 by.setdefault(f.read(), []).append(name)

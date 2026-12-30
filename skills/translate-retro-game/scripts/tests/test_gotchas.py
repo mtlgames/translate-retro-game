@@ -795,6 +795,21 @@ class ProjectGotchasDec2026(unittest.TestCase):
             read = lambda n: boxes_mod.read_tsv(os.path.join(d, n), 4)
             self.assertEqual(boxes_mod.problems(read("t.tsv"), read("b.tsv"), d), [])
 
+    def test_scene_names_that_are_no_file_name(self):
+        # blade-maker, days-of-memories, tenshou-gakuen: "dom1:script" failed every run on Windows with WinError 267
+        import argparse, scene_states
+        def fake(rom, out, *args):
+            os.makedirs(out)
+            for p in (args[args.index("--state-out") + 1], os.path.join(out, "final.png")):
+                Path(p).write_bytes(b"x")
+            Path(out, "log.txt").write_text("SCENE_OK\n")
+            self.assertIn('SCENE="dom1:a>b"', args)  # the warp script still gets the name as written
+            return 0, ""
+        with tempfile.TemporaryDirectory() as d, patch.object(scene_states, "emu_run", fake):
+            a = argparse.Namespace(out=d, rom="g.nds", warp="w.lua", resume=False, frames=60, debugger=False, var=None)
+            self.assertIsNone(scene_states.regen(a, "ds0", ("dom1:a>b", 1, 1, None)))
+            self.assertEqual(sorted(x for x in os.listdir(d) if x != "_run"), ["dom1%3Aa%3Eb.ds0", "dom1%3Aa%3Eb.png"])
+
 
 if __name__ == "__main__":
     unittest.main()
