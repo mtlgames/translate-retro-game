@@ -412,6 +412,14 @@ class Gotchas(unittest.TestCase):
             r = subprocess.run([sys.executable, str(SCRIPTS / "iso9660.py"), "list", str(raw)], capture_output=True, text=True)
             self.assertIn("dumpsxiso", r.stderr)
             self.assertNotIn("Traceback", r.stderr)
+            cli[2:] = ["x", str(iso), str(Path(t, "o", "in"))]
+            for name, safe in ((b"A.BIN;1", True), (b"..\\A.BIN", False), (b"../A.BIN", False), (b"C:A.BIN", False)):
+                d = rec(b"\0", 18, 2048, 2) + rec(b"\1", 18, 2048, 2) + rec(name, 19, 5)
+                img[18 * 2048:18 * 2048 + 200] = d.ljust(200, b"\0")
+                iso.write_bytes(img)
+                r = subprocess.run(cli, capture_output=True, text=True)
+                self.assertEqual(r.returncode == 0, safe, r.stderr)
+                self.assertEqual([p.name for p in Path(t).rglob("A.BIN")], ["A.BIN"], name)  # only the safe one
 
     def test_boxes_flags_unmeasured_self_wrapping_and_overlong(self):
         with tempfile.TemporaryDirectory() as d:

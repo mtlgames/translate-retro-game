@@ -57,7 +57,10 @@ if __name__ == '__main__':
                 for p, lba, ln, _ in listing(f): print(f'{lba:8d} {ln:11d} {p}')
         elif cmd == 'x':
             with open(iso, 'rb') as f:
-                for p, lba, ln, _ in listing(f):
+                files = listing(f)
+                for p, *_ in files:   # a crafted image could write outside OUTDIR
+                    if '..' in p.split('/') or set(p) & set('\\:\0'): raise ValueError(f'{p!r}: not a safe file name, nothing extracted')
+                for p, lba, ln, _ in files:
                     d = sys.argv[3] + p; os.makedirs(os.path.dirname(d), exist_ok=True); f.seek(lba * 2048); open(d, 'wb').write(f.read(ln))
         elif cmd == 'put':
             patch(iso, sys.argv[3], {a.split('=')[0]: open(a.split('=', 1)[1], 'rb').read() for a in sys.argv[4:]})
