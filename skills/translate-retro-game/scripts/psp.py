@@ -335,7 +335,10 @@ def main(argv=None):
         elif time.time() > run.end: print(why_stopped(f'timeout after {a.timeout} s', run.log.path, 'Raise --timeout or shorten the route'))
         else: print(why_stopped(f'PPSSPP froze: no answer for {min(a.timeout, FROZEN)} s', run.log.path, FROZE))
     except Exception as e:
-        print('driver error:', e); code = 2
+        code = 2; text = ''
+        if run and isinstance(e, (EOFError, ConnectionError)):   # the crash took PPSSPP down with it
+            run.log.close(); text = why_stopped('the game crashed and PPSSPP ended', run.log.path, CRASHED)
+        print(text if 'first error: ' in text else f'driver error: {e}')
     finally:
         if run: run.close()
     sys.exit(code)

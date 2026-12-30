@@ -14,7 +14,7 @@ import emu  # noqa: E402
 import psp  # noqa: E402
 
 # PPSSPPHeadless as psp.py sees it: a WebSocket debugger. MODE: crash = every resume hits the same bad read; few = five
-# bad reads, then the game runs on; slow = the clock creeps and no stop comes for 6 s; frozen = the clock stands still
+# bad reads, then the game runs on; dies = the crash ends PPSSPP; slow = the clock creeps and no stop comes for 6 s; frozen = the clock stands still
 FAKE = r'''
 import base64, json, os, socket, struct, sys, time
 mode = os.environ["FAKE_MODE"]
@@ -39,6 +39,7 @@ while True:
         us = min(target, int((time.time() - began) / 6 * target))
     if ev == "cpu.runUntilTime":
         target, began = q["us"], time.time()
+        if mode == "dies": sys.exit("Read Word: SIGSEGV at 00000014")
         bad = mode == "crash" or mode == "few" and stops < 5
         if bad:
             stops += 1; us += 1
@@ -118,6 +119,12 @@ def test_play_stops_a_psp_crash_loop_and_says_why(fake):
 
 def test_psp_game_that_runs_on_after_bad_reads_is_not_stopped(fake):
     assert fake("few") == 0
+
+
+def test_psp_crash_that_ends_ppsspp_names_the_first_error(fake, capsys):
+    assert fake("dies") == 2
+    out = capsys.readouterr().out
+    assert "STOPPED: the game crashed and PPSSPP ended\nfirst error: Read Word: SIGSEGV at 00000014; log: " in out
 
 
 def test_psp_slow_run_outlives_the_freeze_limit(fake, monkeypatch):
