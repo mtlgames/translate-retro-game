@@ -277,6 +277,20 @@ class Release(Base):
         with self.assertRaisesRegex(SystemExit, "fetch_emu.py xdelta3"):
             self.rel.xdelta()
 
+    def test_xdelta_window_stays_within_2_gib(self):  # above it xdelta3 matched nothing: a 3.4 GB disc's patch held the disc
+        (self.repo / "rom.sha1").unlink()
+        with mock.patch.object(self.rel, "patch_kind", return_value="xdelta"), \
+                mock.patch.object(self.rel, "xdelta", return_value="xd"), \
+                mock.patch.object(self.rel.subprocess, "run") as run:
+            run.return_value.returncode = 1  # out of memory: again with a small window
+            for size, windows in ((3 << 30, [1 << 31, 1 << 26]), (600 << 20, [600 << 20, 1 << 26]), (9 << 20, [9 << 20])):
+                run.reset_mock()
+                with mock.patch("pathlib.Path.stat", return_value=mock.Mock(st_size=size)), \
+                        mock.patch("pathlib.Path.exists", return_value=False):
+                    self.assertEqual(self.rel.make_patch("s", "rom/game.iso", "build/game.iso", "o"), "patch tool failed")
+                cmds = [c[0][0] for c in run.call_args_list]
+                self.assertEqual([int(c[c.index("-B") + 1]) for c in cmds], windows)
+
     def test_gate_must_record_the_release_build(self):  # tybo: init --build on a frozen copy passed every later build
         (self.repo / "work/qa").mkdir(parents=True)
         (self.repo / "work/qa/manifest.tsv").write_text("")

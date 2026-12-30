@@ -146,15 +146,18 @@ def make_patch(scripts, orig, built, out):
         return f"{orig} is not a dump rom.sha1 pins"
     kind, orig, built = patch_kind(orig, built), ROOT / orig, ROOT / built
     if kind == "bps":
-        cmd = PY + [f"{scripts}/bps.py", "make", str(orig), str(built), str(out)]
+        cmds = [PY + [f"{scripts}/bps.py", "make", str(orig), str(built), str(out)]]
     else:  # -B: by default xdelta only matches within 64 MB, and a disc patch came out 994 MB instead of 8 MB
         # -W, -I: one big target window and no cap on matches, or blocks the original holds elsewhere go in the patch and
         # patchaudit.py refuses it. -C (coarser index) halves the memory of a disc: 2.6 GB instead of 5.6 GB for 547 MB.
         # -A=: no header, which otherwise names both files with their full local path, user name included
-        size = max(orig.stat().st_size, 1 << 20)
-        cmd = [xdelta(), "-f", "-e", "-9", "-A=", "-B", str(size), "-W", str(min(size, 1 << 26)), "-I", "0",
-               *(["-C", "16,8,4,128,16,64,128"] if size > 400 << 20 else []), "-s", str(orig), str(built), str(out)]
-    return subprocess.run(cmd, cwd=ROOT).returncode and "patch tool failed"
+        # 2 GiB at most: above it xdelta3 3.1.0 matches nothing and the patch holds the whole disc. Out of memory: again
+        # with 64 MB (0.9 GB of memory), which does when no file moved far; patchaudit.py refuses the patch otherwise
+        size = min(max(orig.stat().st_size, 1 << 20), 1 << 31)
+        cmds = [[xdelta(), "-f", "-e", "-9", "-A=", "-B", str(b), "-W", str(min(b, 1 << 26)), "-I", "0",
+                 *(["-C", "16,8,4,128,16,64,128"] if b > 400 << 20 else []), "-s", str(orig), str(built), str(out)]
+                for b in sorted({size, min(size, 1 << 26)}, reverse=True)]
+    return None if any(not subprocess.run(cmd, cwd=ROOT).returncode for cmd in cmds) else "patch tool failed"
 
 
 def reapply(scripts, orig, built, patch):
@@ -164,7 +167,7 @@ def reapply(scripts, orig, built, patch):
         if patch.suffix == ".bps":
             cmd = PY + [f"{scripts}/bps.py", "apply", str(clean), str(patch), str(out)]
         else:
-            cmd = [xdelta(), "-f", "-d", "-B", str(max(clean.stat().st_size, 1 << 20)), "-s", str(clean), str(patch), str(out)]
+            cmd = [xdelta(), "-f", "-d", "-s", str(clean), str(patch), str(out)]  # -B only costs memory here
         if subprocess.run(cmd, cwd=ROOT).returncode:
             return "applying the patch failed"
         if not filecmp.cmp(out, ROOT / built, shallow=False):

@@ -51,8 +51,8 @@ def ARMOR(exe):
 
 
 def xdelta_decode(exe, src, patch, out):
-    size = max(os.path.getsize(src), 1 << 20)
-    r = subprocess.run([exe, "-f", "-d", "-n", *ARMOR(exe), "-B", str(size), "-s", str(src), str(patch), str(out)],
+    # no -B: it only costs memory here, and above 2 GiB xdelta3 calls the right source incorrect
+    r = subprocess.run([exe, "-f", "-d", "-n", *ARMOR(exe), "-s", str(src), str(patch), str(out)],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"xdelta3 could not decode {patch}: {r.stderr.strip()[:300]}")
