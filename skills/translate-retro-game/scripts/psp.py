@@ -238,7 +238,8 @@ class Run:
         if stop.get('reason') in CRASHES:
             if abs(stop['ticks'] - self.mark) >= FRAME_TICKS: self.mark = stop['ticks']; self.crashes = 0
             self.crashes += 1
-            if self.crashes >= CRASH_STOPS:
+            # on a full machine --timeout can come first (15 stops a second): still a crash, more time won't help
+            if self.crashes >= CRASH_STOPS or self.crashes >= 10 and time.time() > self.end:
                 raise Crashed(f"the game crashed at frame {self.frame()}: PPSSPP stopped {self.crashes} times on a "
                               f"{stop['reason']} at pc {stop['pc']:08x} and gets no further")
         return stop

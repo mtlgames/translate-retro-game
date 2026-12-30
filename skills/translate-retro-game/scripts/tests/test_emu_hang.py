@@ -14,7 +14,7 @@ import emu  # noqa: E402
 import psp  # noqa: E402
 
 # PPSSPPHeadless as psp.py sees it: a WebSocket debugger. MODE: crash = every resume hits the same bad read; few = five
-# bad reads, then the game runs on; dies = the crash ends PPSSPP; slow = the clock creeps and no stop comes for 6 s; frozen = the clock stands still
+# bad reads, then the game runs on; dies = the crash ends PPSSPP; stuck = stops without end that are no crash; slow = the clock creeps and no stop comes for 6 s; frozen = the clock stands still
 FAKE = r'''
 import base64, json, os, socket, struct, sys, time
 mode = os.environ["FAKE_MODE"]
@@ -40,6 +40,7 @@ while True:
     if ev == "cpu.runUntilTime":
         target, began = q["us"], time.time()
         if mode == "dies": sys.exit("Read Word: SIGSEGV at 00000014")
+        if mode == "stuck": send(**r); send(event="cpu.stepping", pc=0, ticks=0, reason="cpu.breakpoint"); continue
         bad = mode == "crash" or mode == "few" and stops < 5
         if bad:
             stops += 1; us += 1
@@ -85,6 +86,7 @@ def fake(tmp_path, monkeypatch):
         monkeypatch.setenv(k, str(slots))
     monkeypatch.setattr(emu.tempfile, "tempdir", str(slots))
     monkeypatch.setenv("EMU_SLOTS", "1")
+    monkeypatch.setattr(emu, "LOW_PRIORITY", 0)  # at idle priority the fakes crawl when real emulators fill the PC
     emu.sheetmod.write_png(str(tmp_path / "shot.png"), 2, 1, [b"\0\0\0\xff\xff\xff"])
     monkeypatch.setenv("FAKE_PNG", str(tmp_path / "shot.png"))
     monkeypatch.setenv("FAKE_PID", str(tmp_path / "pid"))
@@ -96,9 +98,9 @@ def fake(tmp_path, monkeypatch):
         with pytest.raises(SystemExit) as e:
             psp.main([str(tmp_path / "g.cso"), "--out", str(tmp_path / "out"), "--frames", "60", *args])
         assert not alive((tmp_path / "pid").read_text())
-        t0 = time.time()
-        emu.emu_slot().close()  # blocks while the run still holds the only slot
-        assert time.time() - t0 < 1
+        with monkeypatch.context() as m:
+            m.setattr(emu.time, "sleep", lambda s: pytest.fail("the run still holds the only slot"))
+            emu.emu_slot().close()
         return e.value.code
     run.dir, run.env = tmp_path, monkeypatch.setenv
     return run
@@ -106,10 +108,9 @@ def fake(tmp_path, monkeypatch):
 
 def test_play_stops_a_psp_crash_loop_and_says_why(fake):
     fake.env("FAKE_MODE", "crash")
-    t0 = time.time()
     r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SCRIPTS, "play.py"), str(fake.dir / "s"), "--rom",
-                        str(fake.dir / "g.cso"), "--every", "45"], capture_output=True, text=True, timeout=120)
-    assert time.time() - t0 < 60 and r.returncode
+                        str(fake.dir / "g.cso"), "--every", "45"], capture_output=True, text=True)
+    assert r.returncode
     log = fake.dir / "s" / "_run" / "ppsspp.log"
     assert "STOPPED: the game crashed at frame 0" in r.stderr and "will crash again" in r.stderr
     assert "first error: Read Word: SIGSEGV at 00000014" in r.stderr and str(log) in r.stderr
@@ -138,10 +139,15 @@ def test_psp_frozen_clock_is_stopped(fake, monkeypatch, capsys):
     assert "PPSSPP froze: the emulated clock stood still for 3 s" in capsys.readouterr().out
 
 
-def test_psp_timeout_ends_a_run_whose_stops_keep_coming(fake, monkeypatch, capsys):
-    monkeypatch.setattr(psp, "CRASH_STOPS", 10 ** 9)  # a loop the crash check doesn't know: --timeout never ended it
-    assert fake("crash", "--timeout", "3") == 124
+def test_psp_timeout_ends_a_run_whose_stops_keep_coming(fake, capsys):
+    assert fake("stuck", "--timeout", "3") == 124
     assert "timeout after 3 s" in capsys.readouterr().out
+
+
+def test_psp_crash_loop_cut_short_by_the_timeout_is_still_a_crash(fake, monkeypatch, capsys):
+    monkeypatch.setattr(psp, "CRASH_STOPS", 10 ** 9)  # a full PC: too few stops before --timeout
+    assert fake("crash", "--timeout", "3") == 2
+    assert "STOPPED: the game crashed" in capsys.readouterr().out  # not "Raise --timeout"
 
 
 def start(code, log):
