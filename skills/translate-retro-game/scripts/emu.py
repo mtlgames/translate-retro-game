@@ -36,6 +36,8 @@ Ready-made probes: scripts/lua/probes/.
 
 Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, other = emulator failure.
 --timeout defaults to max(300, frames/50 + 60) s, frames from --frames or the route.
+An emulator that hangs (180 s with no CPU used, Windows) or a PSP game that crashes in a loop is stopped before that: the
+last two lines name the reason, the first error and the log (DIR/emulator.log, PSP DIR/ppsspp.log: first 16 MB + last 1 MB).
 Emulator lookup: --emu, then tools/**/<exe> in the current repo (each project keeps its own downloaded copy), then env
 MESEN / DESMUME / PCSX_REDUX / PPSSPP_HEADLESS.
 Emulators run at idle priority, at most env EMU_SLOTS at once machine-wide (default half the cores; emu.py,
@@ -62,7 +64,7 @@ where the game's own save lands:
   PCSX2 headless    DIR/memcard1.ps2, a copy of --sav or a fresh 8 MB card (original never written)
   PPSSPP            DIR/memstick/PSP/SAVEDATA (fresh each run), or the --memstick DIR you keep
 """
-import argparse, configparser, glob, json, os, re, shutil, struct, subprocess, sys, tempfile, time
+import argparse, configparser, glob, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -284,6 +286,7 @@ def _kernel32():
     k.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD)
     k.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
     k.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
+    k.QueryInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.c_void_p)
     k.CloseHandle.argtypes = (w.HANDLE,)
     return k
 
@@ -378,6 +381,19 @@ def kill_with_us(pid):
         k.CloseHandle(h)
 
 
+def job_cpu():
+    """CPU seconds used by everything ever put in kill_with_us's job (a launcher's children too), or None when that
+    can't tell a hang: not Windows, or nothing of ours runs in the job."""
+    if _JOB is None:
+        return None
+    import ctypes
+    info = (ctypes.c_uint32 * 12)()  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: 4 int64 times, 4 counts
+    if not _kernel32().QueryInformationJobObject(_JOB, 1, info, ctypes.sizeof(info), None) or not info[10]:
+        return None  # [10] = ActiveProcesses
+    user, kernel = ctypes.cast(info, ctypes.POINTER(ctypes.c_int64))[:2]
+    return (user + kernel) / 1e7
+
+
 HEADLESS = "mesen-headless" + (".exe" if os.name == "nt" else "")
 PCSX_QA = b"agent-qa: no audio device"  # -headless help text: only the QA fork of PCSX-Redux has it
 DS_HEADLESS = "desmume-headless.exe"  # QA fork of DeSmuME (Windows)
@@ -427,16 +443,75 @@ def kill_tree(p):
     p.kill()
 
 
+class Hung(TimeoutError):
+    """The emulator was given up on: it crashes in a loop or has frozen."""
+
+
+FROZEN = 180  # s without any progress. Idle priority on a full PC still gets a slice every few seconds
+LOG = "emulator.log"
+LOG_HEAD, LOG_TAIL = 16 << 20, 1 << 20
+ERROR = re.compile(rb"SIGSEGV|exception|\berror\b|fatal|\babort|crash", re.I)
+
+
+class CappedLog(threading.Thread):
+    """Copies an emulator's output to path: the first LOG_HEAD bytes as they come (the first error is the useful one),
+    of the rest only the last LOG_TAIL, written by close(). A crash loop filled 2 GB per run (kanoyan, PSP)."""
+    def __init__(self, path):  # opened before the emulator starts: a failure here leaves nothing running
+        super().__init__(daemon=True)
+        self.path, self.file = path, open(path, "wb", buffering=0)
+
+    def copy(self, stream):
+        self.stream = stream
+        self.start()
+
+    def run(self):
+        left, cut, tail = LOG_HEAD, 0, bytearray()
+        with self.file as f, self.stream as s:
+            while chunk := s.read1(1 << 16):  # always drained, or a full pipe would hang the emulator
+                try:
+                    f.write(chunk[:left])
+                except OSError:  # disk full
+                    pass
+                tail += chunk[left:]
+                left -= min(left, len(chunk))
+                if len(tail) > 2 * LOG_TAIL:
+                    cut += len(tail) - LOG_TAIL
+                    del tail[:-LOG_TAIL]
+            f.write((b"\n[... %d bytes cut ...]\n" % cut if cut else b"") + tail)
+
+    def close(self):
+        self.join(10)
+
+
+def why_stopped(what, log, advice):
+    """The two lines a stopped run ends with (scene_states.py shows the last two): what happened; error, log, advice."""
+    with open(log, "rb") as f:
+        first = next((ln.strip()[:300].decode("utf-8", "replace") for ln in f if ERROR.search(ln)), None)
+    return f"STOPPED: {what}\n{f'first error: {first}; ' if first else ''}log: {os.path.abspath(log)}. {advice}"
+
+
+CRASHED = "The same steps on this build will crash again: change the build, the start state or the route before a rerun"
+FROZE = "One rerun tells a one-off hang from a real one; if it stops here again, change the build, the start state or the route"
+
+
 def wait(p, timeout, out, stall=None):
-    """p.communicate() up to timeout s; with stall, raise TimeoutExpired once no file in out has changed for stall s
-    (tokyo-majin: a DeSmuME hung at an early frame under parallel load and --timeout, scaled to the frames, waited 2.7 h)."""
-    end = time.time() + timeout
+    """p's exit code. Raises TimeoutExpired after timeout s, or with stall once no file in out but the emulator's own
+    log has changed for stall s (tokyo-majin: a DeSmuME hung at an early frame under parallel load and --timeout, scaled
+    to the frames, waited 2.7 h); Hung once the emulator has used no CPU for FROZEN s."""
+    end, idle, used = time.time() + timeout, 0, job_cpu()
     while True:
+        tick = max(1, min(10, stall or 10, end - time.time()))
         try:
-            return p.communicate(timeout=max(1, min(10, stall or 10, end - time.time())))[0], p.returncode
+            return p.wait(tick)
         except subprocess.TimeoutExpired:
-            now = time.time()
-            if stall and now - max(e.stat().st_mtime for e in os.scandir(out)) > stall:
+            now, cpu = time.time(), job_cpu()
+            if None in (cpu, used) or cpu - used > 0.1:
+                idle, used = 0, cpu
+            else:
+                idle += tick  # ticks, not the clock: a PC that slept is no hang
+            if idle >= FROZEN:
+                raise Hung(f"the emulator froze: no CPU used for {idle:.0f} s")
+            if stall and now - max((e.stat().st_mtime for e in os.scandir(out) if e.name != LOG), default=0) > stall:
                 print(f"stalled: nothing in {out} changed for {stall} s", file=sys.stderr, flush=True)
                 raise
             if now >= end:
@@ -777,8 +852,8 @@ def run(a):
     cap = cpu_cap_pct()
     slot = emu_slot()  # before t0: time queued for a slot is not the emulator's --timeout
     t0 = time.time()
-    stdout = ""
-    extra, hungry = {"creationflags": LOW_PRIORITY}, ""
+    logfile = os.path.join(out, LOG)
+    extra, hungry, hung = {"creationflags": LOW_PRIORITY}, "", None
     if os.name == "nt" and not a.show:  # open the emulator window minimized without stealing focus (no popups)
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -786,18 +861,20 @@ def run(a):
         extra["startupinfo"] = si
     try:
         for _ in range(3):
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                 errors="replace", cwd=cwd, **extra)  # stderr=DEVNULL made runs ~4x slower
+            log = CappedLog(logfile)
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd, **extra)
+            log.copy(p.stdout)
             cap_cpu(p.pid, cap)
             kill_with_us(p.pid)
             began, cpu = time.time(), cpu_times()
             print(f"emulator pid {p.pid} (to stop only this run: taskkill /T /F /PID {p.pid})", flush=True)
             try:
-                stdout, rc = wait(p, a.timeout + 30, out, getattr(a, "stall", None))
-            except subprocess.TimeoutExpired:  # kill the whole tree and reap it, so the next run can start
+                rc = wait(p, a.timeout + 30, out, getattr(a, "stall", None))
+            except (subprocess.TimeoutExpired, Hung) as e:  # kill the whole tree and reap it, so the next run can start
                 kill_tree(p)
-                p.communicate()
-                rc = 124
+                p.wait()
+                rc, hung = 124, e if isinstance(e, Hung) else None
+            log.close()
             if rc:
                 hungry = starved(cpu, cpu and cpu_times(p._handle), time.time() - began)
             if rc != DLL_INIT_FAILED:
@@ -823,8 +900,9 @@ def run(a):
     if os.path.exists(err):
         print("Lua error:", open(err, encoding="utf-8").read().strip())
         rc = 2
-    elif rc not in (0, 124) and stdout.strip():
-        print("\n".join(stdout.strip().splitlines()[-10:]))
+    elif rc not in (0, 124):
+        with open(logfile, encoding="utf-8", errors="replace") as f:
+            print("\n".join(f.read().strip().splitlines()[-10:]))
     for raw in [f for ext in ("gd", "psx", "mraw") for f in glob.glob(os.path.join(out, f"*.{ext}"))]:
         to_png(raw)
     if system == "nds" and not dsfork and a.state_out:
@@ -843,8 +921,11 @@ def run(a):
                 lines = [ln for ln in f if ln.startswith(("NULLREAD", "NULLWRITE"))]
         with open(os.path.join(nulls, f"{time.time_ns()}_{p.pid}.txt"), "w", encoding="utf-8") as f:
             f.writelines([f"{rc}\t{out}\n", *lines])
-    if rc == 124:
-        print("timeout: raise --timeout, shorten the route, or check the route reaches its end" + hungry)
+    if hung:
+        print(why_stopped(hung, logfile, FROZE))
+    elif rc == 124:
+        print(why_stopped(f"timeout after {a.timeout} s{hungry}", logfile,
+                          "Raise --timeout, shorten the route, or check the route reaches its end"))
     if rc == 0 and a.smoke:
         if not os.path.exists(final) or sheetmod.is_blank(sheetmod.read_png(final)):
             print("SMOKE FAIL: final frame is one flat colour (black screen / hang)")

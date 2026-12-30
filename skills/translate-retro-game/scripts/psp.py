@@ -18,7 +18,8 @@ In-game saves are per test: each run gets a fresh memstick in OUT/memstick (no s
 memstick across runs instead (play.py gives each session its own).
 Hardware: headless ignores ppsspp.ini; every run gets --appendconfig=assets/ppsspp-hw.ini (Japanese PSP-1000, circle OK,
 no fast memory) unless --emu-arg passes its own --appendconfig.
-Exit: 0 ok, 2 driver/emulator error, 3 smoke failed (flat final frame), 124 timeout."""
+Exit: 0 ok, 2 driver/emulator error or the game crashes in a loop, 3 smoke failed (flat final frame), 124 timeout or
+frozen (180 s without the emulated clock moving)."""
 import argparse, atexit, base64, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +28,7 @@ sys.path.insert(0, HERE)
 import nostdin  # noqa: E402,F401
 import sheet as sheetmod  # noqa: E402  (stdlib PNG reader for the smoke check)
 import sfo  # noqa: E402
+from emu import CRASHED, FROZE, FROZEN, Hung, kill_tree, why_stopped  # noqa: E402
 
 # tokyo-mono-hara: headless exits silently on a guest crash; with these flags the log ends with the SIGSEGV pc and the
 # MIPS call stack (an English sprintf overrunning a stack buffer, found in one run). Also seen: a full disk
@@ -175,9 +177,16 @@ def seed_saves(ms, sav):
         dest = os.path.join(dest, name or os.path.basename(os.path.normpath(sav)))
     shutil.copytree(sav, dest, dirs_exist_ok=True)
 
+class Crashed(Hung): pass
+
+CRASHES = {'memory.exception', 'cpu.exception', 'cpu.breakInstruction'}
+CRASH_STOPS = 1000   # within one emulated frame: each resume runs into the same bad instruction again
+FRAME_TICKS = 222_000_000 // 60
+
 class Run:
     """One PPSSPPHeadless process, stopped at the entry point (or at the loaded state) until run_to()."""
     end = float('inf')   # main(): the time its --timeout runs out
+    crashes = mark = 0   # crash stops since the clock was at mark (ticks)
     def __init__(self, emu, iso, out, state=None, memstick=None, extra=()):
         self.out = out; os.makedirs(out, exist_ok=True)
         self.port = free_port()
@@ -187,12 +196,13 @@ class Run:
         extra = [f'--appendconfig={os.path.abspath(x.split("=", 1)[1])}' if x.startswith('--appendconfig=') else x
                  for x in extra]
         cmd = [emu, f'--memstick={self.ms}', f'--debugger={self.port}', *extra, os.path.abspath(iso)]
-        from emu import cap_cpu, cpu_cap_pct, kill_with_us, emu_slot, LOW_PRIORITY  # kill_with_us: a killed caller (a tool timeout skips
+        from emu import cap_cpu, cpu_cap_pct, kill_with_us, emu_slot, CappedLog, LOW_PRIORITY  # kill_with_us: a killed caller (a tool timeout skips
         cap = cpu_cap_pct()
         self.slot = emu_slot()                                # atexit): gloria runs left PPSSPPHeadless up
-        self.log = open(os.path.join(out, 'ppsspp.log'), 'w')
-        self.p = subprocess.Popen(cmd, stdout=self.log, stderr=self.log,
+        self.log = CappedLog(os.path.join(out, 'ppsspp.log'))
+        self.p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | LOW_PRIORITY)
+        self.log.copy(self.p.stdout)
         atexit.register(self.close)   # a probe script that never calls close() left it running, holding the ISO
         cap_cpu(self.p.pid, cap)
         kill_with_us(self.p.pid)
@@ -201,7 +211,7 @@ class Run:
             while time.time() - t0 < 30 and self.p.poll() is None:
                 try: self.ws = WS(self.port, timeout=30); break
                 except OSError: time.sleep(0.2)
-            if not self.ws: raise RuntimeError(f'debugger port never opened (see {self.log.name})')
+            if not self.ws: raise RuntimeError(f'debugger port never opened (see {self.log.path})')
             if not self.ws.call('game.status')['game']: raise RuntimeError('game did not start')
             if state: self.ws.call('game.state.load', path=os.path.abspath(state), wait=True)
             self.base = self.ws.call('cpu.status')['us']   # frame 0: a loaded state carries its own clock
@@ -217,27 +227,40 @@ class Run:
         while True:   # go by the clock, which stops up to a cycle short of the target
             st = self.ws.call('cpu.status')
             if st['us'] >= target - 100: return
+            if time.time() > self.end: raise socket.timeout
             # stopped short: a breakpoint (resuming does not re-hit it) or the entry point. Running: the event we
             # just took was an older cpu.stepping still queued, so wait for the real one
             if st['stepping']: self.ws.call('cpu.runUntilTime', us=target)
             self.wait_stop(target)
 
+    def check_crash(self, stop):
+        """A crash is a cpu.stepping like any other: callers resumed one for 3 h, holding an emulator slot (kanoyan)."""
+        if stop.get('reason') in CRASHES:
+            if abs(stop['ticks'] - self.mark) >= FRAME_TICKS: self.mark = stop['ticks']; self.crashes = 0
+            self.crashes += 1
+            if self.crashes >= CRASH_STOPS:
+                raise Crashed(f"the game crashed at frame {self.frame()}: PPSSPP stopped {self.crashes} times on a "
+                              f"{stop['reason']} at pc {stop['pc']:08x} and gets no further")
+        return stop
+
     def wait_stop(self, target):
         """Wait for cpu.stepping after a runUntilTime to TARGET (us). PPSSPPHeadless can run past the target without
         ever stopping while every game thread waits (a text box waiting for a button): it looks like a game hang
         until the socket times out. Poll the clock and stop the CPU ourselves once it is past the target (the frame
-        then lands late). Give up when the clock stood still for the socket's timeout, or at self.end: on a full machine
-        a long hop takes minutes and is no hang."""
-        old = self.ws.s.gettimeout(); deadline = time.time() + (old or 1e9); seen = None
+        then lands late). Give up when the clock stood still for the socket's timeout (in 1 s polls:
+        a PC that slept is no hang), or at self.end: on a full machine a long hop takes minutes and is no hang."""
+        old = self.ws.s.gettimeout(); last = None; still = 0
         try:
             while True:
                 self.ws.s.settimeout(1)
-                try: return self.ws.wait('cpu.stepping')
-                except socket.timeout:   # bytes already read stay in ws.buf: the next wait resumes the frame
-                    if time.time() > min(deadline, self.end): raise
+                try: stop = self.ws.wait('cpu.stepping')
+                except socket.timeout: pass   # bytes already read stay in ws.buf: the next wait resumes the frame
+                else: return self.check_crash(stop)
+                if time.time() > self.end: raise socket.timeout
                 self.ws.s.settimeout(old)
                 st = self.ws.call('cpu.status')
-                if st['us'] != seen: seen = st['us']; deadline = time.time() + (old or 1e9)
+                still = still + 1 if st['us'] == last else 0; last = st['us']
+                if still >= (old or FROZEN): raise Hung(f'PPSSPP froze: the emulated clock stood still for {still} s')
                 if not st['stepping'] and st['us'] >= target:
                     self.ws._send(1, json.dumps({'event': 'cpu.stepping'}).encode())
         finally:
@@ -257,7 +280,8 @@ class Run:
         self.ws.call('game.state.save', path=os.path.abspath(dest), wait=True)
 
     def close(self):
-        self.p.kill(); self.p.wait(); self.log.close(); self.slot.close()
+        if self.p.poll() is None: kill_tree(self.p)
+        self.p.wait(); self.log.close(); self.slot.close()
 
 def blank(png):
     """True when the screenshot is (nearly) one flat colour: a black or white screen that never rendered."""
@@ -290,7 +314,7 @@ def main(argv=None):
         if a.sav: seed_saves(ms, a.sav)
         run = Run(emu, a.iso, a.out, a.state, memstick=ms, extra=a.emu_arg)
         t_start = time.time()   # after Run(): it can queue for minutes for an emulator slot
-        run.ws.s.settimeout(a.timeout); run.end = t_start + a.timeout
+        run.ws.s.settimeout(min(a.timeout, FROZEN)); run.end = t_start + a.timeout
         for f, shoot, keys in plan(steps, frames, shots):
             run.run_to(f)
             if shoot: run.shot(f'f{f:06d}.png')
@@ -302,8 +326,14 @@ def main(argv=None):
             if a.smoke and blank(fin): code = 3
         print(f'exit {code}  shots {len([s for s in shots if s <= frames])}  final {"yes" if code != 124 else "no"}  '
               f'{time.time() - t_start:.1f}s for {frames} frames  dir {a.out}')
+    except Hung as e:
+        crashed = isinstance(e, Crashed); code = 2 if crashed else 124
+        print(why_stopped(e, run.log.path, CRASHED if crashed else FROZE))
     except socket.timeout:
-        print('timeout'); code = 124
+        code = 124
+        if not run: print('timeout: PPSSPP did not start')
+        elif time.time() > run.end: print(why_stopped(f'timeout after {a.timeout} s', run.log.path, 'Raise --timeout or shorten the route'))
+        else: print(why_stopped(f'PPSSPP froze: no answer for {min(a.timeout, FROZEN)} s', run.log.path, FROZE))
     except Exception as e:
         print('driver error:', e); code = 2
     finally:

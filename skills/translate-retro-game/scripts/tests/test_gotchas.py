@@ -1,5 +1,6 @@
 """Regression fixtures for the promoted script gotchas; no ROMs or emulator processes needed."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -170,11 +171,14 @@ class Gotchas(unittest.TestCase):
                 if ev == "game.state.load": raise RuntimeError("LoadStateDoesntExist")
                 return {"game": True, "us": 0}
         with tempfile.TemporaryDirectory() as d, patch.object(psp, "WS", FakeWS), \
-                patch.object(psp.subprocess, "Popen") as popen, patch.object(psp.atexit, "register") as at_exit:
+                patch.object(psp.subprocess, "Popen") as popen, patch.object(psp.atexit, "register") as at_exit, \
+                patch.object(psp, "kill_tree") as kill:
             popen.return_value.poll.return_value = None
+            popen.return_value.stdout = io.BytesIO()
             with self.assertRaisesRegex(RuntimeError, "LoadStateDoesntExist"):
                 psp.Run("emu.exe", "game.iso", d, state="missing.ppst")
-            popen.return_value.kill.assert_called_once()
+            kill.assert_called_once()
+            popen.return_value.stdout = io.BytesIO()
             run = psp.Run("emu.exe", "game.iso", d)   # a probe that never calls close(): killed at interpreter exit
             at_exit.assert_called_with(run.close)
             run.close()
@@ -731,8 +735,10 @@ class ProjectGotchasDec2026(unittest.TestCase):
             def __init__(self, *a, **k): pass
             def call(self, ev, **k): return {"game": True, "us": 0}
         with tempfile.TemporaryDirectory() as d, patch.object(psp, "WS", FakeWS), \
-                patch.object(psp.subprocess, "Popen") as popen, patch.object(psp.atexit, "register"):
+                patch.object(psp.subprocess, "Popen") as popen, patch.object(psp.atexit, "register"), \
+                patch.object(psp, "kill_tree"):
             popen.return_value.poll.return_value = None
+            popen.return_value.stdout = io.BytesIO()
             psp.Run("emu.exe", "game.iso", d, extra=["--appendconfig=dump.ini"]).close()
             self.assertIn(f"--appendconfig={os.path.abspath('dump.ini')}", popen.call_args[0][0])
 
