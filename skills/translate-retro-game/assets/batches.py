@@ -14,6 +14,8 @@
                                                           script/keep_jp.txt line "id reason" (the one-command check)
     python -X utf8 tools/batches.py pairs bNNN ... --out FILE [--lang2 FIELD]   reviewer pairs file, +-2 context lines;
                                                           --lang2 also lists each entry's FIELD (the existing translation)
+    python -X utf8 tools/batches.py pairs --rest --out FILE   the same for all English no pairs file has shown yet:
+                                                          tables, menus and rule-made lines that were in no batch
     python -X utf8 tools/batches.py chapters [--synopsis docs/synopsis.md] [--out work/qa/story/chapters]
                                                           one story-pass file per chapter, in story order
     python -X utf8 tools/batches.py fit "text" [--box GROUP | --id ID]   width per line against that box's limit;
@@ -460,10 +462,18 @@ def reviewed(name):
     return f"work/review/{max(hits, key=len)}.txt" if hits else None
 
 
-def pairs(names, out, lang2=None):
+def unseen(out):
+    """Ids of the translated entries no other pairs file in work/review/ has shown, one per distinct line."""
+    seen = {r[0] for f in (ROOT / "work/review").glob("*.txt.hashes") if f.name != f"{out.name}.hashes" for r in read_tsv(f)}
+    done = {k: (e["jp"], e["en"]) for k, e in index().items() if e.get("jp") and e.get("en")}
+    read = {line for k, line in done.items() if k in seen}
+    return set({line: k for k, line in done.items() if line not in read}.values())
+
+
+def pairs(names, out, lang2=None, ids=()):
     """Reviewer pairs file: `>> id | JP` / EN for each batch entry, neighbours within 2 lines as context.
     EN is the batch output until the script holds something newer: after a merge and fixes the output is old text."""
-    want, new = set(), {}
+    want, new = set(ids), {}
     for b in names:
         want |= {r[0] for r in read_tsv(TL / f"{b}.tsv")}
         made = max((f.stat().st_mtime for f in TL.glob(f"{b}.out.*")), default=0)
@@ -584,6 +594,8 @@ def main(argv):
         out, lang2 = opt(args, "--out"), opt(args, "--lang2")
         if not out or not args:
             sys.exit(__doc__)
+        if args == ["--rest"]:
+            return pairs([], ROOT / out, lang2, unseen(ROOT / out))
         return pairs(args, ROOT / out, lang2)
     if cmd == "fix":  # a reviewer's corrections across batches: merge takes only whole batches
         dry, since = "--dry" in args, opt(args, "--since")
@@ -670,6 +682,12 @@ def _selftest():
             pass
         assert main(["merge", "b001", "--overwrite"]) == 0 and index()["a"]["en"] == "Min arrived"
         assert main(["pairs", "b001", "--out", "work/review/b001.txt"]) == 0
+        menu = [{"id": i, "jp": j, "en": e} for i, j, e in (("m1", "もどる", "Back"), ("m2", "もどる", "Back"), ("m3", "タイミング", "The timing"))]
+        (SCRIPT / "menu.json").write_text(json.dumps(menu), encoding="utf-8")  # written by hand, in no batch
+        for _ in range(2):  # a repeat run gives the same file
+            assert main(["pairs", "--rest", "--out", "work/review/rest.txt"]) == 0
+            assert re.findall(r">> (\w+)", (ROOT / "work/review/rest.txt").read_text(encoding="utf-8")) == ["m2"]
+        (SCRIPT / "menu.json").unlink()
         (ROOT / "edit.tsv").write_text("b\tThe right timing\n", encoding="utf-8")
         assert main(["fix", "edit.tsv"]) == 0  # someone edits b after the review
         (ROOT / "review.tsv").write_text("a\tMin came back\nb\tTiming!\n", encoding="utf-8")
