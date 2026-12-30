@@ -24,7 +24,7 @@ from pathlib import Path
 import nostdin
 
 HERE = Path(__file__).resolve().parent
-LINE = re.compile(r"^\W*?([\w./\\-]+?)`?\s*(?:\t|\s{2,}|\s*\|\s*)(ok|issue)\b\W*(.*)$", re.I)
+LINE = re.compile(r"^\W*?([^\s|`]+?)`?\s*(?:\t|\s{2,}|\s*\|\s*)(ok|issue)\b\W*(.*)$", re.I)
 
 
 def rules(brief):
@@ -126,8 +126,8 @@ def run(spec, a, tmp):
     with ThreadPoolExecutor(a.jobs) as ex:
         for part in ex.map(call, jobs):
             merge(part)
-        skipped = [(raw / ("retry_" + re.sub(r"\W", "_", i) + ".md"), [r]) for rows in chunks.values() for r in rows
-                   if r[0] not in got]  # skipped in a batch: once more, alone
+        skipped = [r for rows in chunks.values() for r in rows if r[0] not in got]  # in a batch: once more, alone
+        skipped = [(raw / f"retry_{n:03d}_{re.sub(r'[^\w-]', '_', r[0])}.md", [r]) for n, r in enumerate(skipped)]
         for part in ex.map(call, skipped):
             merge(part)
     Path(a.verdicts).mkdir(parents=True, exist_ok=True)
@@ -144,30 +144,34 @@ def run(spec, a, tmp):
 
 
 def _selftest():
+    for i in ("s@1f_00", "a+b.sheet", "exe~1"):  # dropped as NO VERDICT, asked again and dropped again
+        assert parse(f"- `{i}`\tissue\tclipped", [(i, "")]) == {i: ("issue", "clipped")}, i
     rows = [("s01/sheet", "a.png"), ("s02/sheet_2", "b.png"), ("s03", "c.png")]
     got = parse("Here you go:\ns01/sheet\tok\tfine\n2\tissue\toverflow in tile 3\n`s03`  issue  JP left\nnoise\tok\tx", rows)
     assert got == {"s01/sheet": ("ok", "fine"), "s02/sheet_2": ("issue", "overflow in tile 3"),
                    "s03": ("issue", "JP left")}, got
     assert "image n = id n" in prompt(rows, __file__, None, {"s03"})
     global review
-    real, calls = review, []
+    real, calls, raws = review, [], []
 
-    def fake(spec, batch, brief, glossary, raw, images):  # skips "b2" when it shares a batch; sees a2's flaw 2nd time
+    def fake(spec, batch, brief, glossary, raw, images):  # skips b2, b3 in a shared batch; sees a2's flaw 2nd time
         calls.append([i for i, _ in batch])
+        raws.append(raw)
         seen = sum(i == "a2" for c in calls for i in c)
         return {i: ("issue" if i == "a1" or (i == "a2" and seen == 2) else "ok", "x") for i, _ in batch
-                if i != "b2" or len(batch) == 1}
+                if i not in ("b2", "b3") or len(batch) == 1}
     review = fake
     try:
         with tempfile.TemporaryDirectory() as d:
-            for name, ids in (("chunk_a", ["a1", "a2", "a3"]), ("chunk_b", ["b1", "b2"])):
+            for name, ids in (("chunk_a", ["a1", "a2", "a3"]), ("chunk_b", ["b1", "b2", "b3"])):
                 Path(d, name + ".txt").write_text("".join(f"{i}\t{i}.png\n" for i in ids), encoding="utf-8")
             a = argparse.Namespace(chunks=[str(Path(d, "chunk_a.txt")), str(Path(d, "chunk_b.txt"))], jp=None, batch=2,
                                    jobs=1, brief=None, glossary=None, verdicts=str(Path(d, "verdicts")), passes=1)
             assert run("spec", a, d)
-            assert sorted(calls) == [["a1", "a2"], ["a3"], ["b1", "b2"], ["b2"]], calls
+            assert sorted(calls) == [["a1", "a2"], ["a3"], ["b1", "b2"], ["b2"], ["b3"]], calls
+            assert len(set(raws)) == len(raws), raws  # retries run side by side: each needs its own answer file
             assert Path(d, "verdicts", "chunk_a.tsv").read_text() == "a1\tissue\tx\na2\tok\tx\na3\tok\tx\n"
-            assert Path(d, "verdicts", "chunk_b.tsv").read_text() == "b1\tok\tx\nb2\tok\tx\n"
+            assert Path(d, "verdicts", "chunk_b.tsv").read_text() == "b1\tok\tx\nb2\tok\tx\nb3\tok\tx\n"
             calls.clear()
             a.passes = 2  # the second pass's issue on a2 wins over the first pass's ok
             assert run("spec", a, d)
