@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import nostdin
+import qa_gate
 
 HERE = Path(__file__).resolve().parent
 LINE = re.compile(r"^\W*?([^\s|`]+?)`?\s*(?:\t|\s{2,}|\s*\|\s*)(ok|issue)\b\W*(.*)$", re.I)
@@ -133,8 +134,10 @@ def run(spec, a, tmp):
     Path(a.verdicts).mkdir(parents=True, exist_ok=True)
     ok = True
     for c, rows in chunks.items():
-        with open(Path(a.verdicts) / f"{Path(c).stem}.tsv", "w", encoding="utf-8", newline="\n") as f:
+        path = Path(a.verdicts) / f"{Path(c).stem}.tsv"
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.writelines(f"{i}\t{got[i][0]}\t{got[i][1]}\n" for i, _ in rows if i in got)
+        qa_gate.forget_time(path)  # the same words again are a new review
         lost = [i for i, _ in rows if i not in got]
         issues = sum(got[i][0] == "issue" for i, _ in rows if i in got)
         print(f"{c}: {len(rows) - len(lost)}/{len(rows)} verdicts, {issues} issue(s)"
@@ -176,6 +179,10 @@ def _selftest():
             a.passes = 2  # the second pass's issue on a2 wins over the first pass's ok
             assert run("spec", a, d)
             assert Path(d, "verdicts", "chunk_a.tsv").read_text() == "a1\tissue\tx\na2\tissue\tx\na3\tok\tx\n"
+            qa_gate.read_verdicts(a.verdicts)
+            seen = Path(d, "verdicts", ".mtimes")
+            seen.write_text(re.sub(r"\t[\d.]+\n", "\t1.0\n", seen.read_text()))  # that review was long ago
+            assert run("spec", a, d) and qa_gate.read_verdicts(a.verdicts)["a1"][3] > 1, "same words, new review"
     finally:
         review = real
     sys.path.insert(0, str(HERE))
