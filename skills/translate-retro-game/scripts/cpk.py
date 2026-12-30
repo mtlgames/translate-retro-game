@@ -84,9 +84,9 @@ def _subtable(old, rows):
 
 def rebuild_itoc(f, info, ents, repl):
     """ITOC-only CPK: replaced files are stored plain (the game read former CRILAYLA files plain), IDs keep their order
-    and Align, a size over 0xFFFF moves its row to DataH. Ported from gloria-union-en tools/itoc.py pack()."""
-    r = info.rows[0]; base, align = r['ItocOffset'], r['Align']
-    f.seek(0); head = bytearray(f.read(r['ContentOffset'])); ib = bytes(head[base:base + r['ItocSize']])
+    and Align, a size over 0xFFFF moves its row to DataH. The ITOC is before the content or after it."""
+    r = info.rows[0]; base, align = r['ItocOffset'], r['Align']; trailing = base >= r['ContentOffset']
+    f.seek(0); head = bytearray(f.read(r['ContentOffset'])); f.seek(base); ib = f.read(r['ItocSize'])
     u = Utf(ib, 16); row = u.rows[0]
     rows = [(e.id, *((len(repl[e.name]),) * 2 if e.name in repl else (e.csize, e.size))) for e in ents]
     low = [x for x in rows if max(x[1:]) < 0x10000]; high = [x for x in rows if max(x[1:]) >= 0x10000]
@@ -97,17 +97,20 @@ def rebuild_itoc(f, info, ents, repl):
     outer = bytearray(ib[16:24 + data_off]); struct.pack_into('>I', outer, 4, size)
     struct.pack_into('>IIIIII', outer, 8 + u.rows_off, len(low), len(high), 0, len(data_l), len(data_l), len(data_h))
     itoc = ib[:8] + struct.pack('<I', size + 8) + ib[12:16] + bytes(outer) + data_l + data_h
-    if base + len(itoc) > r['ContentOffset']: raise ValueError('the new ITOC outgrew its gap before ContentOffset')
-    head[base:] = itoc + bytes(r['ContentOffset'] - base - len(itoc))
+    if not trailing:
+        if base + len(itoc) > r['ContentOffset']: raise ValueError('the new ITOC outgrew its gap before ContentOffset')
+        head[base:] = itoc + bytes(r['ContentOffset'] - base - len(itoc))
     sizes = [x[1] for x in rows]; ends = sum(-(-n // align) * align for n in sizes)
     for col, v in (('ItocSize', len(itoc)), ('ContentSize', ends), ('EnabledDataSize', sum(sizes)),
                    ('EnabledPackedSize', sum(x[2] for x in rows))):   # the sums as CRI fills them (identity-tested)
-        info.set(head, 0, col, v)
+        if col in info.pos[0]: info.set(head, 0, col, v)
     out = bytearray(head)
     for e in ents:
         if e.name in repl: data = repl[e.name]
         else: f.seek(e.off); data = f.read(e.csize)
         out += data + bytes(0 if e is ents[-1] else -len(data) % align)
+    if trailing:
+        out += bytes(-len(out) % align); info.set(out, 0, 'ItocOffset', len(out)); out += itoc
     return bytes(out)
 
 def open_cpk(path):
@@ -117,7 +120,8 @@ def open_cpk(path):
 
 def rebuild(path, repl):
     """Return the CPK with files named in repl replaced. Files keep their order and 2048-byte alignment; the TOC offsets and
-    size fields are rewritten, everything else (ACB/AWB/PMF data, GTOC, ETOC) is copied."""
+    size fields are rewritten, everything else (ACB/AWB/PMF data, GTOC, ETOC) is copied. Rows that share one copy of a file
+    still do. Tables behind the content (ETOC, in some games TOC and GTOC too) move with its end."""
     f = open(path, 'rb'); h = bytearray(f.read(0x800))
     info, toc, ents = parse(bytes(h), f)
     r = info.rows[0]
@@ -131,34 +135,38 @@ def rebuild(path, repl):
     order = sorted(range(len(ents)), key=lambda i: ents[i].off)
     keys = lambda e: (e.name, f'{e.dir}/{e.name}' if e.dir else e.name)   # NAME, or DIR/NAME as `list` prints it
     out = bytearray(); newoff = {}; pos = r['ContentOffset'] - content   # relative to `content`
-    newfiles = {}; replaced = set()
+    newfiles = {}; replaced = set(); last = None   # last: the row whose data was copied last
     for i in order:
         e = ents[i]
         k = next((k for k in reversed(keys(e)) if k in repl), None)
+        if k is None and last is not None and (e.off, e.csize) == (ents[last].off, ents[last].csize):
+            newoff[i], newfiles[i] = newoff[last], e.csize; continue
+        if k is None: last = i
         if k is not None: data = repl[k]; replaced.add(i)
         else: f.seek(e.off); data = f.read(e.csize)
         newfiles[i] = len(data)
         newoff[i] = pos; out += data
-        pad = 0 if i == order[-1] else -len(data) % r['Align']; out += b'\0' * pad; pos += len(data) + pad
+        pad = -len(data) % r['Align']; out += b'\0' * pad; pos += len(data) + pad
     for i, e in enumerate(ents):
         toc.set(tb, i, 'FileOffset', newoff[i]); toc.set(tb, i, 'FileSize', newfiles[i])
         if i in replaced: toc.set(tb, i, 'ExtractSize', newfiles[i])   # stored raw; a kept compressed file keeps its own
-    # leading region (header, TOC, GTOC, padding) copied, then the new content
-    f.seek(0); head = bytearray(f.read(r['ContentOffset']))
-    head[r['TocOffset']:r['TocOffset'] + len(tb)] = tb
+    behind = [c for c in ('TocOffset', 'GtocOffset', 'EtocOffset', 'ItocOffset') if (r.get(c) or 0) > r['ContentOffset']]
+    f.seek(0, 2); end = min([r[c] for c in behind] + [f.tell()])   # of the old content
+    if end % r['Align']: del out[len(out) - pad:]   # this packer leaves the last file unpadded
+    # leading region (header, padding, mostly TOC and GTOC) copied, then the new content, then what stood behind the old one
+    f.seek(0); head = bytearray(f.read(r['ContentOffset'])); f.seek(end); tail = bytearray(f.read())
+    part, at = (tail, r['TocOffset'] - end) if 'TocOffset' in behind else (head, r['TocOffset'])
+    part[at:at + len(tb)] = tb
     # size fields: keep the original's bookkeeping (padding conventions) and add the change
-    f.seek(0, 2); d_content = len(out) - (f.tell() - r['ContentOffset'] - (r.get('EtocSize') or 0))
+    d_content = r['ContentOffset'] + len(out) - end
     d_data = sum(newfiles.values()) - sum(e.csize for e in ents)
     if 'ContentSize' in info.pos[0]: info.set(head, 0, 'ContentSize', r['ContentSize'] + d_content)
     for col in ('EnabledPackedSize', 'EnabledDataSize'):
         if col in info.pos[0]: info.set(head, 0, col, r[col] + d_data)
-    tail = b''
-    if r.get('EtocOffset'):  # ETOC (timestamps) sits after the content; carry it over unchanged
-        f.seek(r['EtocOffset']); tail = f.read(r['EtocSize'])
-        newetoc = r['ContentOffset'] + len(out)
-        if 'EtocOffset' in info.pos[0]: info.set(head, 0, 'EtocOffset', newetoc)
+    for col in behind:
+        if col in info.pos[0]: info.set(head, 0, col, r[col] + d_content)
     f.close()
-    return bytes(head) + bytes(out) + tail
+    return bytes(head) + bytes(out) + bytes(tail)
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

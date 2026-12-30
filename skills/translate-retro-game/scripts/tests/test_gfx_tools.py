@@ -163,6 +163,25 @@ class GfxTools(unittest.TestCase):
             r = run("cpk.py", "rebuild", src, out, f"c.bin={new}")
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("not in the CPK: c.bin", r.stderr)
+            # twinkle-crusaders KCARD.CPK: TOC and ETOC behind the content came out broken without an error; two rows on
+            # one copy of a file (time-travelers) doubled it
+            toc = utf([("DirName", 0xA), ("FileName", 0xA), ("FileSize", 4), ("ExtractSize", 4), ("FileOffset", 6)],
+                      [{"DirName": "d", "FileName": n, "FileSize": z, "ExtractSize": z, "FileOffset": o}
+                       for n, z, o in (("a.bin", 5, 0), ("b.bin", 4, 0x800), ("c.bin", 4, 0x800))])
+            info = utf([("TocOffset", 6), ("TocSize", 6), ("EtocOffset", 6), ("EtocSize", 6), ("ContentOffset", 6), ("Align", 2)],
+                       [{"TocOffset": 0x1800, "TocSize": 16 + len(toc), "EtocOffset": 0x2000, "EtocSize": 4,
+                         "ContentOffset": 0x800, "Align": 0x800}])
+            img = bytearray(0x2004)
+            img[:16 + len(info)] = b"CPK ".ljust(16, b"\0") + info
+            img[0x800:0x805], img[0x1000:0x1004], img[0x2000:0x2004] = b"AAAAA", b"BBBB", b"ETOC"
+            img[0x1800:0x1810 + len(toc)] = b"TOC ".ljust(16, b"\0") + toc
+            src.write_bytes(img)
+            self.assertEqual(cpk.rebuild(str(src), {}), bytes(img))
+            out.write_bytes(cpk.rebuild(str(src), {"a.bin": b"EN" * 1500}))
+            r, ents = cpk.open_cpk(str(out))
+            data = out.read_bytes()
+            self.assertEqual([data[e.off:e.off + e.csize] for e in ents], [b"EN" * 1500, b"BBBB", b"BBBB"])
+            self.assertEqual((r["TocOffset"], data[r["EtocOffset"]:]), (0x2000, b"ETOC"))
 
     def test_cpk_itoc_only_lists_and_rebuilds_by_id(self):
         # gloria-union-en DATA.DNS: an ITOC-only CPK (no names) listed nothing and rebuild refused it
@@ -201,6 +220,19 @@ class GfxTools(unittest.TestCase):
             self.assertEqual(out.read_bytes()[ents[1].off:ents[1].off + 4], b"CMP!")
             with self.assertRaisesRegex(ValueError, "not in the CPK: 7"):
                 cpk.rebuild(str(src), {"7": b""})
+            # dramatic-dungeon faCpkData.cpk: the ITOC behind the content, no ContentSize column
+            info = utf([(n, 6) for n in ("ItocOffset", "ItocSize", "ContentOffset", "EnabledDataSize", "EnabledPackedSize")]
+                       + [("Align", 2)], [{"ItocOffset": 0x1800, "ItocSize": len(itoc), "ContentOffset": 0x800,
+                                           "EnabledDataSize": 9, "EnabledPackedSize": 14, "Align": 0x800}])
+            img = bytearray(0x1800) + itoc
+            img[:16 + len(info)] = b"CPK ".ljust(16, b"\0") + info
+            img[0x800:0x805], img[0x1000:0x1004] = b"AAAAA", b"CMP!"
+            src.write_bytes(img)
+            self.assertEqual(cpk.rebuild(str(src), {}), bytes(img))
+            out.write_bytes(cpk.rebuild(str(src), {"0": b"EN" * 0x9000}))
+            _, ents = cpk.open_cpk(str(out))
+            self.assertEqual([(e.name, e.csize) for e in ents], [("0", 0x12000), ("1", 4)])
+            self.assertEqual(out.read_bytes()[ents[1].off:ents[1].off + 4], b"CMP!")
 
     def test_inpaint_dark_lettering_keeps_the_arts_whites(self):
         # gloria-union-en: black letters with a white rim; the white-only mask also ate the art's own white
