@@ -55,6 +55,16 @@ class Base(unittest.TestCase):
 
 
 class SetupDoctor(Base):
+    def test_a_cue_pins_every_track(self):
+        # hyper-crazy-climber (18 tracks), kyuutenkai (24), psychometrer-eiji: the other tracks' lines were added by hand
+        for n in ("t1.bin", "t2.bin"):
+            (self.repo / "rom" / n).write_bytes(n.encode())
+        (self.repo / "rom/d.cue").write_text('FILE "t1.bin" BINARY\n  TRACK 01 MODE2/2352\nFILE "t2.bin" BINARY\n  TRACK 02 AUDIO\n')
+        quiet(setup_repo.setup, self.repo, rom="rom/d.cue")
+        self.assertEqual([l.split("  ")[1] for l in (self.repo / "rom.sha1").read_text().splitlines()],
+                         ["rom/d.cue", "rom/t1.bin", "rom/t2.bin"])
+        self.assertEqual(doctor.rom_sha1(self.repo), (True, "dump matches rom.sha1"))
+
     def test_setup_is_idempotent_and_doctor_passes(self):
         (self.repo / ".gitignore").write_text("notes/\n__pycache__/\n")
         (self.repo / ".claude").mkdir()

@@ -6,10 +6,11 @@ Copies tools/skill.py and tools/hooks/pre-commit (CHECK= from --check), sets cor
 .gitattributes/.gitignore lines, writes rom.sha1, and with --claude merges assets/settings.json into
 .claude/settings.json. Never clones the template, never sets the git identity. Prints each change.
 """
-import argparse, hashlib, json, os, re, subprocess, sys
+import argparse, json, os, re, subprocess, sys
 from pathlib import Path
 
 import nostdin
+from qa_gate import build_files, sha1
 
 SKILL = Path(__file__).resolve().parents[1]
 PLUGIN = os.path.expanduser("~/.claude/plugins/marketplaces/retro-translation/skills/translate-retro-game")
@@ -101,11 +102,10 @@ def setup(repo, check=None, rom=None, claude=False, hooks=False, skill_path=None
 
     if rom:
         rom_path = (repo / rom).resolve()
-        rel = os.path.relpath(rom_path, repo).replace("\\", "/")
         pins = repo / "rom.sha1"
         head = [l for l in pins.read_text(encoding="utf-8").splitlines() if l.startswith("#")] if pins.exists() else []
-        line = f"{hashlib.sha1(rom_path.read_bytes()).hexdigest()}  {rel}"
-        write(pins, "".join(l + "\n" for l in head + [line]).encode(), changes)  # keep the template's comment
+        lines = [f"{sha1(f)}  {os.path.relpath(f, repo)}".replace("\\", "/") for f in build_files(str(rom_path))]
+        write(pins, "".join(l + "\n" for l in head + lines).encode(), changes)  # keep the template's comment
 
     if claude or hooks:
         if hooks and not skill_path:
@@ -127,7 +127,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("repo")
     ap.add_argument("--check", help="the repo's one-command check, written to the pre-commit hook's CHECK= line")
-    ap.add_argument("--rom", help="the clean dump (path in the repo, e.g. rom/game.sfc): writes rom.sha1")
+    ap.add_argument("--rom", help="the clean dump (path in the repo, e.g. rom/game.sfc): writes rom.sha1; "
+                    "for a disc in several tracks its .cue, which pins every track")
     ap.add_argument("--claude", action="store_true", help="merge env and permissions into .claude/settings.json")
     ap.add_argument("--hooks", action="store_true", help="with --claude: also the guard and SessionStart hooks")
     ap.add_argument("--skill-path", help="stable skill path for the guard hook command (default: the plugin "

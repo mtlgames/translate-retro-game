@@ -9,7 +9,7 @@ Never download ROMs: the user supplies their own dump. Needs Python 3.10+ (run w
 
 ## The dump
 
-Put it in `rom/` (gitignored). Check its hash against No-Intro (cartridges) or Redump (discs); `setup_repo.py --rom rom/<file>` writes `rom.sha1`, which the build checks; put the hash in the README.
+Put it in `rom/` (gitignored). Check its hash against No-Intro (cartridges) or Redump (discs); `setup_repo.py --rom rom/<file>` writes `rom.sha1`, which the build checks (a disc in several tracks: give the `.cue`, every track gets a line); put the hash in the README.
 
 ## Emulators (headless QA through `emu.py`)
 
