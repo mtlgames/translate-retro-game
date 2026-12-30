@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -769,6 +770,21 @@ class ProjectGotchasDec2026(unittest.TestCase):
                 p.write_bytes(b"\x7fELF\x01\x01\x01".ljust(16, b"\0")  # 32-bit little-endian, no program headers
                               + struct.pack("<HHIIIIIHHHHHH", 2, 8, 1, 0, 0, 0, flags, 52, 32, 0, 40, 0, 0))
                 self.assertEqual(disasm.load(str(p), 0x08804000)[2], arch)
+
+    def test_psp_timeout_starts_once_the_emulator_runs(self):
+        # motto-nuga-cel, ore-no-dungeon, shutsugeki-2: minutes in the slot queue ate --timeout, exit 124 with no shot
+        clock = [0]
+        class Run:
+            ws = unittest.mock.MagicMock()
+            def __init__(self, *a, **k): clock[0] += 900  # the queue
+            def run_to(self, f): clock[0] += 1
+            shot = press = close = lambda *a: "final.png"
+        for spent, want in ((1, 0), (50, 124)):  # a game slower than --timeout is still stopped
+            Run.run_to = lambda self, f: clock.__setitem__(0, clock[0] + spent)
+            with tempfile.TemporaryDirectory() as d, patch.object(psp, "Run", Run), patch.object(psp, "find_emu"), \
+                    patch.object(psp.time, "time", lambda: clock[0]), self.assertRaises(SystemExit) as e:
+                psp.main(["g.iso", "--out", d, "--frames", "60", "--shot-every", "10", "--timeout", "40"])
+            self.assertEqual(e.exception.code, want)
 
 
 if __name__ == "__main__":

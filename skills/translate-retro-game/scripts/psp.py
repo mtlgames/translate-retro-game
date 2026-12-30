@@ -269,13 +269,14 @@ def main(argv=None):
     frames = a.frames or sum(n for n, _ in steps) or 600
     shots = {int(x) for x in a.shots.split(',') if x}
     if a.shot_every: shots |= set(range(a.shot_every, frames + 1, a.shot_every))
-    run = None; code = 0; t_start = time.time()
+    run = None; code = 0
     try:
         emu = find_emu(a.emu)
         ms = os.path.abspath(a.memstick or os.path.join(a.out, 'memstick'))
         if not a.memstick: shutil.rmtree(ms, ignore_errors=True)   # per test: what an earlier run saved is gone
         if a.sav: seed_saves(ms, a.sav)
         run = Run(emu, a.iso, a.out, a.state, memstick=ms, extra=a.emu_arg)
+        t_start = time.time()   # after Run(): it can queue for minutes for an emulator slot
         run.ws.s.settimeout(a.timeout)
         for f, shoot, keys in plan(steps, frames, shots):
             run.run_to(f)
