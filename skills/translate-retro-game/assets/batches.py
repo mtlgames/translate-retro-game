@@ -14,8 +14,9 @@
                                                           script/keep_jp.txt line "id reason" (the one-command check)
     python -X utf8 tools/batches.py pairs bNNN ... --out FILE [--lang2 FIELD]   reviewer pairs file, +-2 context lines;
                                                           --lang2 also lists each entry's FIELD (the existing translation)
-    python -X utf8 tools/batches.py pairs --rest --out FILE   the same for all English no pairs file has shown yet:
-                                                          tables, menus and rule-made lines that were in no batch
+    python -X utf8 tools/batches.py pairs --rest --out FILE   the same for each different text whose English of today
+                                                          is in no pairs file of work/review/ and in no story chapter
+                                                          with a current verdict (qa_gate.py)
     python -X utf8 tools/batches.py chapters [--synopsis docs/synopsis.md] [--out work/qa/story/chapters]
                                                           one story-pass file per chapter, in story order
     python -X utf8 tools/batches.py fit "text" [--box GROUP | --id ID]   width per line against that box's limit;
@@ -462,12 +463,39 @@ def reviewed(name):
     return f"work/review/{max(hits, key=len)}.txt" if hits else None
 
 
+def flat(en):
+    return "".join(en.split())
+
+
+def story_read():
+    """{(id, its flat() English)} in the story chapters with a current verdict: the file is the one `qa_gate.py init`
+    hashed and the verdict isn't older than that text. Reads the layout chapters() writes; change both together."""
+    story = ROOT / "work/qa/story"
+    if not (story / "manifest.tsv").exists():
+        return set()
+    from skill import SKILL  # tools/skill.py
+    sys.path.insert(0, f"{SKILL}/scripts")
+    import qa_gate
+    m, missing, *_ = qa_gate.problems(str(story / "manifest.tsv"), str(story / "verdicts"))
+    read = set()
+    for path, sha in (m[i][:2] for i in m.keys() - set(missing)):
+        if qa_gate.sha1(ROOT / path) == sha:
+            for block in re.split(r"(?m)^(?:>> |##|==|-- )", (ROOT / path).read_text(encoding="utf-8")):  # or a branch label
+                read.add((block.split(" | ", 1)[0], flat(block.partition("\n   ")[2])))
+    return read
+
+
 def unseen(out):
-    """Ids of the translated entries no other pairs file in work/review/ has shown, one per distinct line."""
-    seen = {r[0] for f in (ROOT / "work/review").glob("*.txt.hashes") if f.name != f"{out.name}.hashes" for r in read_tsv(f)}
+    """Ids of the translated entries whose English of today no other pairs file in work/review/ and no current story
+    chapter has shown, one per different text."""
+    seen = {tuple(r[:2]) for f in (ROOT / "work/review").glob("*.txt.hashes") if f.name != f"{out.name}.hashes" for r in read_tsv(f)}
+    story_ = story_read()
     done = {k: (e["jp"], e["en"]) for k, e in index().items() if e.get("jp") and e.get("en")}
-    read = {line for k, line in done.items() if k in seen}
-    return set({line: k for k, line in done.items() if line not in read}.values())
+    read = {line for k, line in done.items() if (k, digest(line[1])) in seen or (k, flat(line[1])) in story_}
+    left = {line: k for k, line in done.items() if line not in read}
+    print(f"{len(left)} different texts ({sum(line in left for line in done.values())} script rows) in no pairs file and no "
+          "story chapter with a current verdict, as they read today")
+    return set(left.values())
 
 
 def pairs(names, out, lang2=None, ids=()):

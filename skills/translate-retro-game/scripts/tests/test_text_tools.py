@@ -179,6 +179,62 @@ class Batches(unittest.TestCase):
         self.assertEqual(run(batches.main, ["pairs", "b001", "--out", "work/review/p.txt"])[0], 0)
         self.assertIn(">> l5 | 行5\n   Fixed five", (self.root / "work/review/p.txt").read_text(encoding="utf-8"))
 
+    def test_rest_leaves_out_what_a_batch_or_a_current_story_review_read(self):  # 6 games: 3,539 of 3,578 were read
+        row = lambda i, jp, en: {"id": i, "jp": jp, "en": en}
+        self.script("one.json", [row("story", "猫", "Cat\n\nMeow"), row("story2", "犬", "Dog")])
+        self.script("two.json", [row("old", "鳥", "Bird"), row("old2", "魚", "Fish")])
+        self.script("menu.json", [row("batch", "決定", "OK"), row("batch2", "戻る", "Back"), row("never", "開始", "Start"),
+                                  row("never2", "開始", "Start"), row("again", "猫", "Cat\n\nMeow")])
+        (self.root / "docs").mkdir()
+        (self.root / "docs/synopsis.md").write_text("## One\nscripts: one.json\n## Two\nscripts: two.json\n", encoding="utf-8")
+        (batches.TL / "b001.tsv").write_text("batch\t\t\t\t決定\nbatch2\t\t\t\t戻る\n", encoding="utf-8")
+        (self.root / "tools").mkdir()
+        for name in ("batches.py", "skill.py"):
+            (self.root / "tools" / name).write_bytes((SCRIPTS.parent / "assets" / name).read_bytes())
+        report = self.root / "report.md"
+        report.write_text("### Assessment\nok\n")
+
+        def tool(*args, code=0):
+            r = subprocess.run([sys.executable, "-X", "utf8", *map(str, args)], cwd=self.root, capture_output=True, text=True,
+                               encoding="utf-8", env={**os.environ, "TRANSLATE_SKILL": str(SCRIPTS.parent)})
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+            return r.stdout
+
+        def init():
+            tool("tools/batches.py", "chapters", code=1)  # menu.json is in no chapter
+            tool(SCRIPTS / "qa_gate.py", "init", "work/qa/story/manifest.tsv", "work/qa/story/chapters", "--glob", "*.txt")
+
+        def verdict(chapter, age=0):
+            os.utime(report, (time.time() - age,) * 2)
+            tool(SCRIPTS / "qa_gate.py", "verdict", "report.md", f"work/qa/story/verdicts/{chapter}.tsv")
+
+        def rest():
+            out = tool("tools/batches.py", "pairs", "--rest", "--out", "work/review/rest.txt")
+            listed = [x.split(" ")[1] for x in (self.root / "work/review/rest.txt").read_text(encoding="utf-8").splitlines()
+                      if x.startswith(">> ")]
+            return listed, out
+
+        tool("tools/batches.py", "pairs", "b001", "--out", "work/review/b001.txt")
+        listed, out = rest()  # no story review yet; "again" has the text of "story": one of them stands for both
+        self.assertEqual(listed, ["never2", "story", "story2", "old", "old2"])
+        self.assertIn("5 different texts (7 script rows)", out)
+        init()
+        verdict("01_one")
+        verdict("02_two", 60)  # a report from before the text: outdated
+        self.assertEqual(rest()[0], ["never2", "old", "old2"])
+        verdict("02_two")
+        self.assertEqual(rest()[0], ["never2"])
+        # changed after its review: by a batch, by a story chapter (a page cut off the end), by one written again since
+        self.script("one.json", [row("story", "猫", "Cat"), row("story2", "犬", "Dog")])
+        self.assertEqual(rest()[0], ["never2", "again", "story"])
+        self.script("menu.json", [row("batch", "決定", "Confirm"), row("batch2", "戻る", "Back"), row("never", "開始", "Start")])
+        self.assertEqual(rest()[0], ["batch", "never", "story"])
+        self.script("two.json", [row("old", "鳥", "A bird"), row("old2", "魚", "Fish")])
+        tool("tools/batches.py", "chapters", code=1)  # menu.json is in no chapter
+        self.assertEqual(rest()[0], ["batch", "never", "story", "story2", "old", "old2"])  # not hashed again by init yet
+        init()
+        self.assertEqual(rest()[0], ["batch", "never", "story", "story2", "old", "old2"])
+
     def test_chapters_follow_synopsis_and_report_gaps(self):
         self.script("01_intro.json", [{"id": "i1", "speaker": "Ann", "jp": "やあ", "en": "Hi"}])
         self.script("02_end.json", [{"id": "e1", "jp": "終わり", "en": "The end"}])
