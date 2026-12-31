@@ -17,6 +17,7 @@
 - **Emulator & QA (`emu.py` / `play.py`):**
   - `emu.py` detects PS2 images automatically from `SYSTEM.CNF` (`BOOT2 =`) and drives the **PCSX2 QA fork** (`pcsx2-headless`, `fetch_emu.py pcsx2-headless`), with a real Japanese PS2 BIOS (`fetch_emu.py ps2-bios` → `tools/bios/ps2-0230j-20080220.bin`, `--bios` or env `PS2_BIOS` override).
   - Runs completely headless (no window, no Qt, no audio, Software GS, unlimited speed), supports native fast routes and embedded **Lua 5.4** (`L.*` + `pcsx2.*`), including EE/IOP exec breakpoints (`L.on_exec`) and memory watchpoints (`L.on_read`/`L.on_write`) directly under the dynarec.
+  - Exit 134 with `[ASSERT] frame N, EE pc X ra Y: ...` in `emulator.log`: PCSX2 failed one of its own checks. `ReadFIFO_VIF1: FQC = 0` means the game read I/O space through a wild pointer; look for a badly relocated string pointer at `pc`/`ra` first. Forks up to qa-2 open a message box instead and freeze every other emulator until it is answered.
   - Savestates are standard upstream PCSX2 **`.p2s`** files (~5–6 MB), interchangeable with standalone PCSX2 (`fetch_emu.py pcsx2`) for interactive Qt/GS debugging.
   - Human QA: `humanqa.py play build/GAME.iso` (fork qa-2 or later, Windows): `human-qa.md` §PS2.
   - Each run isolates Slot 1 memory card at `DIR/memcard1.ps2` (copied fresh from `--sav`, or a newly formatted 8 MB card). Japanese games typically confirm with **circle** (`--mash-key circle`).
