@@ -7,7 +7,8 @@ WebSocket debugger API (`--debugger PORT`), takes screenshots and exits with a r
 (emu.py calls this for PSP images and maps --state-in/--state-out to --state/--save-state.)
 
 Route: "FRAMES KEYS" steps separated by ';' or newlines, "#" comments; KEYS is '-' or buttons joined with '+':
-cross circle square triangle start select up down left right ltrigger rtrigger. FRAMES are 60 Hz emulated frames. The CPU
+cross circle square triangle start select up down left right ltrigger rtrigger, or aup adown aleft aright for the analog
+stick, fully tilted (aup+aright is a diagonal; many 3D games walk only with the stick). FRAMES are 60 Hz emulated frames. The CPU
 runs to each press edge and shot with cpu.runUntilTime and stops there, so a route lands on the same frames every run, as
 fast as the host allows. States load and save by path (game.state.load/save). Needs PPSSPPHeadless built from PPSSPP
 master of 2026-10-29 or later (QA fork qa-2+: older builds draw the system dialogs as empty boxes; qa-4+ answers
@@ -99,7 +100,12 @@ class WS:
 
 # ---- driver ----
 BUTTONS = {'cross', 'circle', 'square', 'triangle', 'start', 'select', 'up', 'down', 'left', 'right', 'ltrigger', 'rtrigger'}
+ANALOG = {'aup': (0, 1), 'adown': (0, -1), 'aleft': (-1, 0), 'aright': (1, 0)}
 FRAME_US = 1e6 / 60
+
+def tilt(keys):
+    """(x, y) of the analog stick for KEYS: opposite keys cancel out, no stick key is the centre."""
+    return tuple(sum(ANALOG[k][i] for k in keys if k in ANALOG) for i in (0, 1))
 
 def parse_route(text):
     steps = []
@@ -109,7 +115,7 @@ def parse_route(text):
         if not ln: continue
         n, _, k = ln.partition(' '); k = k.strip() or '-'
         keys = set() if k == '-' else set(x.lower() for x in k.split('+'))
-        bad = keys - BUTTONS
+        bad = keys - BUTTONS - ANALOG.keys()
         if bad: sys.exit(f'unknown button(s) {bad}')
         steps.append((int(n), keys))
     return steps
@@ -285,7 +291,10 @@ class Run:
 
     def press(self, keys):
         if keys == self.keys: return
-        self.ws.call('input.buttons.send', buttons={k: (k in keys) for k in BUTTONS}); self.keys = set(keys)
+        self.ws.call('input.buttons.send', buttons={k: (k in keys) for k in BUTTONS})
+        x, y = tilt(keys)
+        if (x, y) != tilt(self.keys or ()): self.ws.call('input.analog.send', stick='left', x=x, y=y)
+        self.keys = set(keys)
 
     def save_state(self, dest):
         os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
