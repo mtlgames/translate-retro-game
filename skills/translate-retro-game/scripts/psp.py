@@ -187,6 +187,8 @@ class Run:
     """One PPSSPPHeadless process, stopped at the entry point (or at the loaded state) until run_to()."""
     end = float('inf')   # main(): the time its --timeout runs out
     crashes = mark = 0   # crash stops since the clock was at mark (ticks)
+    late = False         # the last stop came after end
+    last, at = {}, 0     # the last stop, and the clock when it was resumed (us)
     def __init__(self, emu, iso, out, state=None, memstick=None, extra=()):
         self.out = out; os.makedirs(out, exist_ok=True)
         self.port = free_port()
@@ -227,22 +229,28 @@ class Run:
         while True:   # go by the clock, which stops up to a cycle short of the target
             st = self.ws.call('cpu.status')
             if st['us'] >= target - 100: return
-            if time.time() > self.end: raise socket.timeout
+            if self.late: raise socket.timeout
             # stopped short: a breakpoint (resuming does not re-hit it) or the entry point. Running: the event we
             # just took was an older cpu.stepping still queued, so wait for the real one
+            self.at = st['us']
             if st['stepping']: self.ws.call('cpu.runUntilTime', us=target)
             self.wait_stop(target)
 
     def check_crash(self, stop):
         """A crash is a cpu.stepping like any other: callers resumed one for 3 h, holding an emulator slot (kanoyan)."""
+        self.last = stop
+        self.late = time.time() > self.end   # one reading for here and run_to: with two, a crash loop could end as a timeout
         if stop.get('reason') in CRASHES:
             if abs(stop['ticks'] - self.mark) >= FRAME_TICKS: self.mark = stop['ticks']; self.crashes = 0
             self.crashes += 1
             # on a full machine --timeout can come first (15 stops a second): still a crash, more time won't help
-            if self.crashes >= CRASH_STOPS or self.crashes >= 10 and time.time() > self.end:
-                raise Crashed(f"the game crashed at frame {self.frame()}: PPSSPP stopped {self.crashes} times on a "
-                              f"{stop['reason']} at pc {stop['pc']:08x} and gets no further")
+            if self.crashes >= CRASH_STOPS or self.crashes >= 10 and self.late:
+                self.crash()
         return stop
+
+    def crash(self):
+        raise Crashed(f"the game crashed at frame {self.frame()}: PPSSPP stopped {self.crashes} times on a "
+                      f"{self.last['reason']} at pc {self.last['pc']:08x} and gets no further")
 
     def wait_stop(self, target):
         """Wait for cpu.stepping after a runUntilTime to TARGET (us). PPSSPPHeadless can run past the target without
@@ -257,8 +265,11 @@ class Run:
                 try: stop = self.ws.wait('cpu.stepping')
                 except socket.timeout: pass   # bytes already read stay in ws.buf: the next wait resumes the frame
                 else: return self.check_crash(stop)
-                if time.time() > self.end: raise socket.timeout
                 self.ws.s.settimeout(old)
+                if time.time() > self.end:   # in a crash loop on a full PC the next stop can take over 1 s: ask the clock
+                    if self.crashes >= 10 and self.last.get('reason') in CRASHES and \
+                            self.ws.call('cpu.status')['us'] - self.at < FRAME_US: self.crash()
+                    raise socket.timeout
                 st = self.ws.call('cpu.status')
                 still = still + 1 if st['us'] == last else 0; last = st['us']
                 if still >= (old or FROZEN): raise Hung(f'PPSSPP froze: the emulated clock stood still for {still} s')

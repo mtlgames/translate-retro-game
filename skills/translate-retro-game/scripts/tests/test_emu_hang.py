@@ -1,10 +1,12 @@
 """An emulator that crashes in a loop or freezes is stopped and says why; a slow one is left alone (kanoyan-kanojo, PSP:
 three play.py runs resumed the same crash for 3 h, each holding an emulator slot and writing a 2 GB log)."""
+import itertools
 import os
 import stat
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,6 +150,37 @@ def test_psp_crash_loop_cut_short_by_the_timeout_is_still_a_crash(fake, monkeypa
     monkeypatch.setattr(psp, "CRASH_STOPS", 10 ** 9)  # a full PC: too few stops before --timeout
     assert fake("crash", "--timeout", "3") == 2
     assert "STOPPED: the game crashed" in capsys.readouterr().out  # not "Raise --timeout"
+
+
+class CrashingWS:
+    """A game that crashes at every resume, STOPS times; after that no stop comes, and its clock then says US."""
+    s = SimpleNamespace(gettimeout=lambda: 30, settimeout=lambda t: None)
+
+    def __init__(self, stops=10 ** 9, us=0):
+        self.stops, self.us = stops, us
+
+    def call(self, ev, **kw):
+        return {"stepping": self.stops >= 0, "us": 0 if self.stops >= 0 else self.us}
+
+    def wait(self, ev):
+        self.stops -= 1
+        if self.stops < 0:
+            raise TimeoutError
+        return {"reason": "memory.exception", "ticks": 1, "pc": 0}
+
+
+@pytest.mark.parametrize("ws, end, error", [
+    (CrashingWS(), 100.5, psp.Crashed), (CrashingWS(), 101.5, psp.Crashed),  # just before or after a stop is looked at
+    (CrashingWS(50), 55.5, psp.Crashed),  # a full PC: the next crash is over 1 s away
+    (CrashingWS(50, 10 ** 6), 55.5, TimeoutError)])  # the game got past its crashes and ran on
+def test_psp_timeout_during_a_crash_loop_is_a_crash(monkeypatch, ws, end, error):
+    clock = itertools.count()
+    monkeypatch.setattr(psp, "time", SimpleNamespace(time=lambda: next(clock)))  # each look at the clock takes 1 s
+    run = psp.Run.__new__(psp.Run)
+    run.ws, run.base, run.end = ws, 0, end
+    with pytest.raises((psp.Hung, TimeoutError)) as e:
+        run.run_to(600)
+    assert e.type is error
 
 
 def start(code, log):
