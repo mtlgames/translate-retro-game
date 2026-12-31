@@ -185,6 +185,20 @@ def unpack(archive, name, dest):
         sys.exit(f"don't know how to unpack {name}")
 
 
+def install(new, dest):
+    """Copy new over dest, or change nothing: a running emulator locks some of its files, and half an update doesn't start."""
+    for folder, _, files in os.walk(new):
+        for f in files:
+            old = os.path.join(dest, os.path.relpath(folder, new), f)
+            if os.path.exists(old):
+                try:
+                    open(old, "r+b").close()
+                except OSError as e:
+                    sys.exit(f"can't replace {os.path.normpath(old)} ({e.strerror}): nothing was changed. Wait until no "
+                             f"emulator runs from {dest}, then rerun")
+    shutil.copytree(new, dest, dirs_exist_ok=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("emulator", choices=[*TARGETS, *BIOS], help="emulator, BIOS or tool")
@@ -209,12 +223,14 @@ def main():
         from psp import SHARED as dest
     if os.path.isdir(dest) and os.listdir(dest) and not a.force:
         sys.exit(f"{dest} is not empty: pass --force to unpack over it (settings and saves there are kept)")
-    os.makedirs(dest, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         archive = os.path.join(tmp, name)
         with open(archive, "wb") as f:
             f.write(get(url))
-        unpack(archive, name, dest)
+        new = os.path.join(tmp, "new")
+        os.makedirs(new)
+        unpack(archive, name, new)
+        install(new, dest)
     with open(os.path.join(dest, "SOURCE.txt"), "w", encoding="utf-8") as f:
         f.write(f"{a.emulator} {version}\n{url}\n")
     print(f"unpacked to {os.path.abspath(dest)} (version and URL in SOURCE.txt)")

@@ -34,7 +34,7 @@ L.dump_ppu(prefix), L.dump_ram(path), L.stop() (end now as if --frames ran out: 
 rest of the route is dropped), plus the emulator's own API; ROOT is the cwd (dofile(ROOT .. "tools/x.lua")).
 Ready-made probes: scripts/lua/probes/.
 
-Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, other = emulator failure.
+Exit codes: 0 ok, 2 Lua error (message printed), 3 smoke failed, 124 timeout, 134 failed PCSX2 check, other = emulator failure.
 --timeout defaults to max(300, frames/50 + 60) s, frames from --frames or the route.
 An emulator that hangs (180 s with no CPU used, Windows) or a PSP game that crashes in a loop is stopped before that: the
 last two lines name the reason, the first error and the log (DIR/emulator.log, PSP DIR/ppsspp.log: first 16 MB + last 1 MB).

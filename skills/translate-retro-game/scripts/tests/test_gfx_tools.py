@@ -305,6 +305,27 @@ class GfxTools(unittest.TestCase):
             fetch_emu.main()
             self.assertEqual(Path(d, "flips", "SOURCE.txt").read_text(encoding="utf-8"), "flips v9\nhttps://dl/x.zip\n")
 
+    def test_fetch_force_replaces_all_or_nothing(self):
+        real_open = open
+        with tempfile.TemporaryDirectory() as d:
+            new, dest = Path(d, "new"), Path(d, "dest")
+            for root, text in ((new, "new"), (dest, "old")):
+                (root / "sub").mkdir(parents=True)
+                for f in ("a.dll", "sub/z.exe"):
+                    (root / f).write_text(text)
+            (dest / "settings.ini").write_text("mine")
+
+            def locked(path, mode="r", *args, **kw):  # as Windows does for the exe of a running emulator
+                if str(path).endswith("z.exe") and "+" in mode:
+                    raise PermissionError(13, "Permission denied")
+                return real_open(path, mode, *args, **kw)
+
+            with patch.object(fetch_emu, "open", locked, create=True), self.assertRaisesRegex(SystemExit, "nothing was changed"):
+                fetch_emu.install(str(new), str(dest))
+            self.assertEqual((dest / "a.dll").read_text(), "old")
+            fetch_emu.install(str(new), str(dest))
+            self.assertEqual([(dest / f).read_text() for f in ("a.dll", "sub/z.exe", "settings.ini")], ["new", "new", "mine"])
+
 
 if __name__ == "__main__":
     unittest.main()
