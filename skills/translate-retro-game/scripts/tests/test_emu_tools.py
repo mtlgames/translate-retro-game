@@ -93,7 +93,7 @@ class EmuTest(unittest.TestCase):
         r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SCRIPTS, "emu.py"), "--help"],
                            capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
-        for s in ("ltrigger", "memcard1.mcd", "--selfcheck", "t<x>,<y>"):
+        for s in ("ltrigger", "aup adown aleft aright", "memcard1.mcd", "--selfcheck", "t<x>,<y>"):
             self.assertIn(s, r.stdout)
 
     def selfcheck(self, same, log_line, rc=0, key=None, routes=None):

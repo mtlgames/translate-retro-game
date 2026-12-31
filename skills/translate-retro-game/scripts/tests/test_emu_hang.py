@@ -169,6 +169,26 @@ class CrashingWS:
         return {"reason": "memory.exception", "ticks": 1, "pc": 0}
 
 
+@pytest.mark.parametrize("route, sent", [
+    ("9 aup;9 -;9 adown;9 aleft;9 aright", [(0, 1), (0, 0), (0, -1), (-1, 0), (1, 0), (0, 0)]),  # the route's end lets go
+    ("9 aup+aright;9 aright+cross;9 cross", [(1, 1), (1, 0), (0, 0)]),
+    ("9 aup+adown;9 up+cross;9 -", [])])  # opposites cancel out; a route without the stick never sends it
+def test_psp_stick_keys_tilt_and_let_go(route, sent):
+    calls = []
+    run = psp.Run.__new__(psp.Run)
+    run.keys, run.ws = None, SimpleNamespace(call=lambda ev, **kw: calls.append((ev, kw)))
+    for _, _, keys in psp.plan(psp.parse_route(route), 60, set()):
+        run.press(keys)
+    assert [(kw["x"], kw["y"]) for ev, kw in calls if ev == "input.analog.send"] == sent
+    assert not any(k in psp.ANALOG for ev, kw in calls for k in kw.get("buttons", ()))  # PPSSPP refuses unknown buttons
+
+
+def test_emu_names_a_wrong_psp_key(tmp_path, capsys):
+    (tmp_path / "g.cso").write_bytes(b"")
+    assert emu.main([str(tmp_path / "g.cso"), "--out", str(tmp_path / "o"), "--route-str", "5 aupp"]) == 2
+    assert "unknown button(s) {'aupp'}" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("ws, end, error", [
     (CrashingWS(), 100.5, psp.Crashed), (CrashingWS(), 101.5, psp.Crashed),  # just before or after a stop is looked at
     (CrashingWS(50), 55.5, psp.Crashed),  # a full PC: the next crash is over 1 s away

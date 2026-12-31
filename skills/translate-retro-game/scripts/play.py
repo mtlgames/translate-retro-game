@@ -11,6 +11,7 @@
 A press is BUTTONS[*FRAMES]: "a", "a+up", "-" for none, held FRAMES frames. Buttons: SNES/GBA a b (x y) l r start
 select up down left right; NDS adds lid, t<x>,<y> (bottom-screen coords) or T<x>,<y> (pixels of the step's
 512x768 shot, read straight off the PNG; converted to t<x/2>,<(y-384)/2>); PS1 cross circle square triangle l1 r1 l2 r2 ...;
+PSP cross circle square triangle ltrigger rtrigger ..., aup adown aleft aright (analog stick);
 (default 6), then --gap idle frames before the next press; --wait idle frames after the last one.
 Prints the new step's screenshot (screens up to 480 px wide upscaled x2): read it, decide, call again.
 PS1: --bios (else emu.py's env PSX_BIOS / tools/bios lookup) is kept in SESSION/bios.txt for every later call;

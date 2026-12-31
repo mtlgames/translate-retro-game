@@ -56,7 +56,8 @@ buttons (route steps, --mash-key, play.py presses; combine with +):
   NDS   a b x y l r start select up down left right lid, t<x>,<y> = touch the bottom screen (0-255, 0-191)
   PS1   cross circle square triangle l1 r1 l2 r2 start select up down left right
   PS2   cross circle square triangle l1 r1 l2 r2 l3 r3 start select up down left right (lx/ly/rx/ry=-1..1)
-  PSP   cross circle square triangle ltrigger rtrigger start select up down left right (l/r are rejected)
+  PSP   cross circle square triangle ltrigger rtrigger start select up down left right (l/r are rejected),
+        aup adown aleft aright = the analog stick
 where the game's own save lands:
   Mesen (SNES/GBA)  always copied to DIR/<rom name>.srm (.sav on GBA); a killed run leaves it in DIR/saves-*/
   DeSmuME           with --sav: DIR/<rom name>.dsv
@@ -656,6 +657,8 @@ def run_psp(a):
         psp.main(argv)
     except SystemExit as e:
         code = e.code if isinstance(e.code, int) else 2
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)  # a mistyped key ended in a silent exit 2
     else:
         code = 0
     if a.sheet and code in (0, 3) and glob.glob(os.path.join(a.out, "f[0-9]*.png")):
