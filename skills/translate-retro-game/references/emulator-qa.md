@@ -41,6 +41,13 @@ A normal playthrough never fills every slot with the longest names. One save per
 - **Names:** max-length names in the widest glyphs (`WWWWWWWW`) and an empty or 1-letter name, then dialogue that inserts them.
 - **Stage:** one save per chapter or flag set that changes menus, shop stock or party.
 
+**Vary the state, not only the screen.** A screen that passed in one state is unchecked in the others. For each screen that shows a name, a stat or a list, write down what it reads and give each value its own case (one change at a time; no need for every combination):
+- a premade name and a typed one;
+- each job, class or playable character, on every page that names it;
+- the first and the last record of each table it shows;
+- 0, 1, 2 and the most allies or party members;
+- the same screen again after each other page that opens from it or over it was opened and closed: a page can leave its tiles, font or buffers behind.
+
 Route each through every menu, shop, status, equip and save/load screen (the load screen shows names, place and time too), shoot, and send the sheets to the visual-QA gate with every name or number field as a zoomed crop (`sheet.py --crop --zoom 2`): reviewers of whole sheets passed 10/10 while a 12-letter name ran over a Lv label. Add a case whenever a bug report names a menu state these miss.
 
 - Boot cases with `--sav`, not savestates: no regen between text-only builds, and cases run as parallel cold boots. `scene_states.py regen ... --sav-cases "work/saves/stress_*"` proves they still load.
@@ -86,8 +93,11 @@ A tour proves only the screens it visits. Coverage lists the text it never reach
 
 A first-byte read proves a string was reached, not drawn correctly; the sheets judge that.
 
-**Coverage only lists what `strings.tsv` lists.** Text marked data, text drawn as graphics and screens shown only after an event are missing from it. Two more gates:
+**Coverage only lists what `strings.tsv` lists.** Text marked data, text drawn as graphics and screens shown only after an event are missing from it. Three more gates:
+- **Text nobody extracted.** Run the JP reference tour (§Visual QA) and a long `--mash` run on the ORIGINAL with `drawlog.lua` (§Hooks), then `jp_left.py --log DIR --outside RANGES (--tbl T | --sjis)`: every string the game drew from outside the extracted ranges, dots-only and one-kana lines included. Then the same flag on the ROM and its unpacked files for what no tour drew (`pipeline.md` §Extract). On a build where English moved, each string found here still shows the original's bytes: shoot one to confirm, then report the whole table it sits in.
 - **Flow checklist.** Warps skip the screens the game shows *between* scenes. Give the scene list one scene per routine event, played out to the end rather than warped past: battle or map won and lost, level up (every stat line, a spell or skill learnt), item obtained, results or score screen, game over, save and load, shop and inn, chapter cards, ending and credits. Where a real event is out of reach, force it: write the event's RAM values (stat deltas, flags) from the hook and call the event script, so every branch draws.
+  - **Shoot the whole scene, not its last frame:** `--shot-every 30` to `120` from the event's first line until control returns, all of it on the sheet. A scene whose only shot is its result page or final box is not checked.
+  - **Every choice list on the way is its own shot:** open it, move the cursor to each row, scroll to its end, then take each answer once.
 - **Graphics on every flow screen.** Compare each checklist shot with the original's (§Visual QA, JP reference tour): Japanese drawn as tiles shows only there. Trace each with `vramfind.py` and add it to the graphics list. PPSSPP has no Lua, so a PSP project needs another log source or a waiver for this gate.
 
 ## emu.py

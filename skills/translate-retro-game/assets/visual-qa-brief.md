@@ -15,6 +15,9 @@ except your one verdict file: no edits to the repo, no git, no subagents.
   your chunk's own folder: parallel reviewers overwrote each other's helper scripts in a shared one.
 - When something looks wrong, open the same id from `tour_jp/` (`sheet.py EN.png --compare JP.png`). If the
   original shows the same thing, it is the game's own behaviour: `ok`, with a note.
+- **Name every fault on a screen, not only the first.** After you write one down, compare the whole screen with the
+  original's again, box by box and row by row, and go on until a pass finds nothing new. Two faults in one place are
+  two faults: number them in the note (`1) .. 2) ..`), or the fix for one closes both.
 - Zoom into every Yes/No prompt, selection box, menu row and speech bubble: a few pixels of misalignment don't show
   at sheet scale. To measure one: `python -X utf8 $SKILL/scripts/inkbox.py SHOT.png x,y,w,h`.
 

@@ -52,6 +52,7 @@ calls as the command that makes it. Buttons per system: `play.py --help`.
   mid-word, a page ending mid-sentence, an empty box where text belongs.
 - English that reads wrong: typos, a name that differs from the glossary, a menu label that doesn't say what the
   option does (check by choosing it), a choice whose answer doesn't match the question.
+- After noting an issue, look over the whole shot again: one fault hides the next. One report line per fault.
 - Freezes, black screens, a cursor that doesn't move, input that does nothing.
 
 ## Genre notes
