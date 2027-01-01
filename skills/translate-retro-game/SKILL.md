@@ -120,7 +120,7 @@ When the user wants to play a build (SNES, GBA, NDS, PS1, PS2) and point at prob
 | `relsearch.py`, `dis65816.py`, `disasm.py`, `ramsearch.py` | Recon: relative search, SNES / ARM / MIPS disassembly and `xref`, RAM search |
 | `tiles.py`, `vramfind.py` | Graphics text: render, sweep, re-import tiles; find VRAM tiles in the ROM, `--poison` to prove a hit |
 | `iso9660.py`, `cpk.py`, `gim.py`, `sfo.py`, `showgim.py`, `typeset.py`, `jpscan.py` | PSP / disc image work (`references/platform-psp.md`) |
-| `fmv_asr.py`, `subframes.py` | Voiced FMV: two Whisper runs per movie and the lines they disagree on (`--check`: all decided); one frame per line to name its speaker |
+| `fmv_asr.py`, `subframes.py` | Voiced FMV and songs: two Whisper runs per movie, the lines they disagree on, lines with no voice and voice with no line (`--check`: all decided); one frame per line to name its speaker |
 | `patchaudit.py` | Fails a release patch (BPS or xdelta) that carries original data, verbatim or re-encrypted/re-encoded, or a plain PSP EBOOT; names the files. release.py runs it |
 | `bps.py`, `romdiff.py`, `tbl.py`, `ndsrom.py` | Patch + re-apply check, SNES checksum; writes outside allowed ranges; table codec; byte-exact ndspy save (copy into `tools/`) |
 | `assets/batches.py`, `assets/release.py` | Copy into `tools/`: translation batches and text lint; release chain |

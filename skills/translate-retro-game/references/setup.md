@@ -27,6 +27,7 @@ The user may playtest in another emulator (bsnes, melonDS, DuckStation...): ask 
 
 - `fetch_emu.py asar|armips|flips|xdelta3|mkpsxiso|mkps2iso` (Windows; flips, mkpsxiso and mkps2iso also Linux x64). asar: SNES. armips: GBA, NDS, PS1, PS2 (`.ps2`). mkpsxiso/dumpsxiso: PS1 & PS2 CD disc unpack + rebuild. mkps2iso/dumps2iso: PS2 DVD (ISO9660 + UDF 1.02) unpack + rebuild.
 - `pip install capstone` (`disasm.py`, GBA/NDS/PS1), `ndspy` (NDS: NitroFS, NARC, LZ10; it has no LZ11, so write that codec yourself), `keystone-engine` (GBA/NDS alternative to armips).
+- Voiced FMV and songs (`fmv_asr.py`; runs without an NVIDIA card, slowly): `pip install faster-whisper fireredvad==0.0.2 torch --extra-index-url https://download.pytorch.org/whl/cpu`.
 - By hand: WLA-DX (github.com/vhelin/wla-dx, disassembly-based SNES builds), jPSXdec (github.com/m35/jpsxdec, PS1 STR/XA; Java), ffmpeg (subtitles, video).
 - Patches: BPS with the included `bps.py` (SNES, GBA ≤16 MiB); xdelta3 for discs, NDS and >16 MiB; Flips for IPS.
 
