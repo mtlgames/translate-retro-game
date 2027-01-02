@@ -154,6 +154,11 @@ class DrawLog(unittest.TestCase):
             Path(d, "known.txt").write_text("".join(f"{at[i]:X} # why\n" for i in (1, 2, 4, 5)))
             self.assertEqual(run(SCRIPTS / "jp_left.py", f"{d}/rom.bin", "--sjis", "--outside", f"{d}/got.txt",
                                  "--known", f"{d}/known.txt").returncode, 0)
+            # kuro: a speaker and a dots line, both ended by a two-character \\n escape
+            Path(d, "esc.bin").write_bytes(sj[0] + "シノブ\\n「・・・？」\\n".encode("cp932") + b"\0")
+            Path(d, "esc.txt").write_text(f"0-{len(sj[0]) - 1:X}\n")
+            r = run(SCRIPTS / "jp_left.py", f"{d}/esc.bin", "--sjis", "--outside", f"{d}/esc.txt")
+            self.assertEqual([ln.split()[-1] for ln in r.stdout.splitlines()[:-1]], ["シノブ", "「・・・？」"])
             # one byte per character: runs of opcodes (digits, Latin) and a lone kana are not text; the log shows all
             Path(d, "jp.tbl").write_text("10=あ\n11=い\n20=A\n30=・\nFE={nl}\nFF={end}\n", encoding="utf-8")
             Path(d, "b.bin").write_bytes(bytes.fromhex("10 11 FF 30 30 30 FE 11 30 FF 20 20 20 10 FF 10 FF 11 11 10 20"))

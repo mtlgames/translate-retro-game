@@ -52,7 +52,7 @@
 --outside FILE  text the extractor missed, from the ORIGINAL ROM (or unpacked file). FILE: the bytes of every extracted
              string, "lo-hi" hex per line, written by the extractor. Dots-only lines and one kana with dots count as
              text here. With ORIG: runs in the gaps between those ranges and up to --near bytes (hex) beside them, where
-             sibling tables sit; a run under 4 kana/kanji must end at a control byte or the table's {code}. --min is 2
+             sibling tables sit; a run under 4 kana/kanji must end at a control byte, a \\n escape or the table's {code}. --min is 2
              here: a lone kana is noise in the ROM, only the log shows it. With --log: each drawn string that starts
              outside them, whatever it holds (ranges in the log's address space; --mask is ANDed to both sides:
              1FFFFFF turns GBA addresses into file offsets, 7FFFFF folds SNES bank mirrors). --known works for both.
@@ -306,7 +306,7 @@ def outside_runs(b, char_at, decode, ranges, near, min_chars):
             for s, e in scan(b, char_at, a + 1, min(z, len(b)), min_chars):
                 text = decode(b[s:e])
                 core = MARKS.sub("", text)
-                jp, ended = len(JP.findall(core)), e >= len(b) or b[e] < 0x20 or char_at(b, e) < 0
+                jp, ended = len(JP.findall(core)), e >= len(b) or b[e] < 0x20 or b[e] == 0x5C or char_at(b, e) < 0
                 if jp * 2 < len(core) or "\ufffd" in text:  # mostly digits and Latin: opcodes read as text
                     continue
                 if text_like(core) if jp > 3 else ended and (jp or re.search("[・･…‥•.。！？!?]", text)):
