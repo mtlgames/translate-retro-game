@@ -41,13 +41,6 @@ A normal playthrough never fills every slot with the longest names. One save per
 - **Names:** max-length names in the widest glyphs (`WWWWWWWW`) and an empty or 1-letter name, then dialogue that inserts them.
 - **Stage:** one save per chapter or flag set that changes menus, shop stock or party.
 
-**Vary the state, not only the screen.** A screen that passed in one state is unchecked in the others. For each screen that shows a name, a stat or a list, write down what it reads and give each value its own case (one change at a time; no need for every combination):
-- a premade name and a typed one;
-- each job, class or playable character, on every page that names it;
-- the first and the last record of each table it shows;
-- 0, 1, 2 and the most allies or party members;
-- the same screen again after each other page that opens from it or over it was opened and closed: a page can leave its tiles, font or buffers behind.
-
 Route each through every menu, shop, status, equip and save/load screen (the load screen shows names, place and time too), shoot, and send the sheets to the visual-QA gate with every name or number field as a zoomed crop (`sheet.py --crop --zoom 2`): reviewers of whole sheets passed 10/10 while a 12-letter name ran over a Lv label. Add a case whenever a bug report names a menu state these miss.
 
 - Boot cases with `--sav`, not savestates: no regen between text-only builds, and cases run as parallel cold boots. `scene_states.py regen ... --sav-cases "work/saves/stress_*"` proves they still load.
