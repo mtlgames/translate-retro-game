@@ -164,7 +164,21 @@ class DrawLog(unittest.TestCase):
             Path(d, "b.bin").write_bytes(bytes.fromhex("10 11 FF 30 30 30 FE 11 30 FF 20 20 20 10 FF 10 FF 11 11 10 20"))
             Path(d, "b.txt").write_text("0-2\n")
             r = run(SCRIPTS / "jp_left.py", f"{d}/b.bin", "--tbl", f"{d}/jp.tbl", "--outside", f"{d}/b.txt")
-            self.assertEqual([ln.split()[0] for ln in r.stdout.splitlines()[:-1]], ["0x000003", "0x000007", "0x000011"])
+            self.assertEqual([ln.split()[0] for ln in r.stdout.splitlines()[:-1]], ["--", "0x000003", "0x000007", "0x000011"])
+            # 80 kana, every pair of the first 72 extracted: real text lists first, a repeat on its row, data is counted
+            kana = "".join(map(chr, range(0x3042, 0x3042 + 80)))
+            Path(d, "k.tbl").write_text("".join(f"{i + 0x20:02X}={c}\n" for i, c in enumerate(kana)) + "FF={end}\n", encoding="utf-8")
+            got = b"".join(bytes([0x20 + i, 0x20 + j]) for i in range(72) for j in range(72)) + b"\xff"
+            data, pair, text = bytes([0x69, 0x6C, 0x6E, 0x68]), bytes([0x6A, 0x6D]), bytes([0x30, 0x45, 0x21, 0x3A])
+            Path(d, "k.bin").write_bytes(got + b"\xff".join([data, pair, text, text, b""]))
+            Path(d, "k.txt").write_text(f"0-{len(got) - 1:X}\n")
+            cmd = (SCRIPTS / "jp_left.py", f"{d}/k.bin", "--tbl", f"{d}/k.tbl", "--outside", f"{d}/k.txt")
+            n, (r, full) = len(got), (run(*cmd), run(*cmd, "--all"))
+            rows = [ln.split()[0] for ln in r.stdout.splitlines()]
+            self.assertEqual(rows[:3], [f"0x{n + 8:06X}", "--", f"0x{n + 5:06X}"], r.stdout)
+            self.assertIn(f"(also 0x{n + 13:06X})", r.stdout)
+            self.assertIn("1 runs counted as data", r.stdout)
+            self.assertIn(f"0x{n:06X}", full.stdout)
             Path(d, "log.txt").write_text("TEXT 8001 f5 11\nTEXT 808003 f9 303030\nTEXT 808010 f9 20\nTEXT 808011 f9 FE\n")
             Path(d, "log_ranges.txt").write_text("008000-008002\n")
             r = run(SCRIPTS / "jp_left.py", "--log", f"{d}/log.txt", "--tbl", f"{d}/jp.tbl", "--mask", "7FFFFF",

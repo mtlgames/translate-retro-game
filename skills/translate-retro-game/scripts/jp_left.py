@@ -1,11 +1,27 @@
 """Find Japanese text still sitting in a built ROM/file: the "is anything left untranslated?" scan.
 
+TEXT THE EXTRACTOR MISSED (run on the ORIGINAL, one unpacked file at a time; EXTRACTED.txt holds one "lo-hi" hex line
+per extracted string; needs no build and no emulator; details at --outside below):
+    python -X utf8 jp_left.py ORIG --outside EXTRACTED.txt (--sjis | --tbl jp.tbl) --limit 0
+
+Other modes:
     python jp_left.py BUILT [--orig ORIG] (--sjis | --tbl jp.tbl [--rows] [--le16]) [--min 4] [--range 80000-BFFFF ... | --ranges FILE]
                       [--limit 200] [--gba-ptrs | --slots FILE] [--known FILE]
     python jp_left.py --log OUT/log.txt (--sjis | --tbl jp.tbl [--le16]) [--min 1]
-    python jp_left.py ORIG --outside EXTRACTED (--sjis | --tbl jp.tbl) [--near 400]
     python jp_left.py --log OUT --outside EXTRACTED (--sjis | --tbl jp.tbl) [--mask 1FFFFFF]
 
+--outside FILE  text the extractor missed, from the ORIGINAL ROM (or unpacked file). FILE: the bytes of every extracted
+             string, "lo-hi" hex per line, written by the extractor. Dots-only lines and one kana with dots count as
+             text here. With ORIG: runs in the gaps between those ranges and up to --near bytes (hex) beside them, where
+             sibling tables sit; a run under 4 kana/kanji must end at a control byte, a \\n escape or the table's {code}. --min is 2
+             here: a lone kana is noise in the ROM, only the log shows it. With --log: each drawn string that starts
+             outside them, whatever it holds (ranges in the log's address space; --mask is ANDed to both sides:
+             1FFFFFF turns GBA addresses into file offsets, 7FFFFF folds SNES bank mirrors). --known works for both.
+             A RAM address is a copy: log the address it was copied or unpacked from instead.
+             With --tbl the list ends with runs that share no character pair with the extracted text: mostly data.
+             Those of 4+ characters are only counted once the extracted text has 5,000 pairs to compare with; --all
+             lists them. Hold-out on one game: 5 of 18,400 real strings had no known pair at 6,100 pairs, 49 of
+             22,400 (names) at 4,400.
 --log LOG    runtime scan: the "TEXT <addr> f<frame> <hex bytes>" lines lua/probes/drawlog.lua writes (a log.txt or a
              directory of runs). Prints each distinct drawn string holding Japanese with the frame it first showed.
              Exit 2 when no log holds a TEXT line (the hook never fired: not a clean pass).
@@ -49,14 +65,6 @@
 --dbcs       (with --sjis --slots) the engine reads every byte >= 0x80 as the lead of a 2-byte code: walk each
              pointed-to string from its start in those steps instead of scanning byte by byte, so English packed
              into private 2-byte codes (build-time VWF cells) is not misread as kanji out of step.
---outside FILE  text the extractor missed, from the ORIGINAL ROM (or unpacked file). FILE: the bytes of every extracted
-             string, "lo-hi" hex per line, written by the extractor. Dots-only lines and one kana with dots count as
-             text here. With ORIG: runs in the gaps between those ranges and up to --near bytes (hex) beside them, where
-             sibling tables sit; a run under 4 kana/kanji must end at a control byte, a \\n escape or the table's {code}. --min is 2
-             here: a lone kana is noise in the ROM, only the log shows it. With --log: each drawn string that starts
-             outside them, whatever it holds (ranges in the log's address space; --mask is ANDed to both sides:
-             1FFFFFF turns GBA addresses into file offsets, 7FFFFF folds SNES bank mirrors). --known works for both.
-             A RAM address is a copy: log the address it was copied or unpacked from instead.
 Exit 1 when anything is found, 0 when clean, so it can gate a release.
 """
 import argparse, array, bisect, os, re, struct, sys
@@ -314,6 +322,11 @@ def outside_runs(b, char_at, decode, ranges, near, min_chars):
     return sorted(out)
 
 
+def pairs(text):
+    """Adjacent character pairs of a decoded string; a {code} breaks the chain."""
+    return {p for part in re.split(r"\{[^}]*\}|\[[^\]]*\]|[.\n]", text) for p in zip(part, part[1:])}
+
+
 LOG = re.compile(r"^TEXT ([0-9A-Fa-f]+) f(\d+) ([0-9A-Fa-f]*)[ \t]*$", re.M)
 
 
@@ -356,6 +369,7 @@ def main(argv=None):
     ap.add_argument("--rows", action="store_true")
     ap.add_argument("--le16", action="store_true")
     ap.add_argument("--outside", metavar="FILE", help="extracted ranges, one lo-hi per line: report text outside them")
+    ap.add_argument("--all", action="store_true", help="with --outside: also list the runs counted as data")
     ap.add_argument("--near", type=lambda s: int(s, 16), default=0x400, help="hex bytes beside a range (default 400)")
     ap.add_argument("--mask", type=lambda s: int(s, 16), default=0xFFFFFFFF, help="hex, for --log --outside")
     a = ap.parse_args(argv)
@@ -399,10 +413,28 @@ def main(argv=None):
         phases = [seen] + ([visible(tbl_char(entries, longest, True, 1), entries)] if a.le16 else [])
         found = sorted({r for f in phases for r in outside_runs(b, f, decode, listed, a.near, a.min)
                         if not pointed(known, *r)})
-        for s, e in found[:a.limit or None]:
-            print(f"0x{s:06X} {e - s:4d}B  {decode(b[s:e])}")
-        print(f"{len(found)} text runs beside the extracted ranges")
-        return 1 if found else 0
+        # one-byte codes read almost any data as kana; Shift-JIS lead bytes already sort that out
+        used = set().union(*(pairs(decode(b[lo:hi + 1])) for lo, hi in listed)) if a.tbl else set()
+        like, odd, data = {}, {}, 0
+        for s, e in found:
+            text = decode(b[s:e])
+            if not a.tbl or pairs(text) & used:
+                like.setdefault(text, []).append((s, e))
+            elif a.all or len(text) < 4 or len(used) < 5000:
+                odd.setdefault(text, []).append((s, e))
+            else:
+                data += 1
+        rows = [f"0x{at[0][0]:06X} {at[0][1] - at[0][0]:4d}B  {text}"
+                + ("  (also " + " ".join(f"0x{s:06X}" for s, _ in at[1:]) + ")" if at[1:] else "")
+                for text, at in [*like.items(), *odd.items()]]
+        if odd:
+            rows.insert(len(like), "-- less likely: no character pair in common with the extracted text")
+        print("\n".join(rows[:a.limit or None]))
+        if a.limit and len(rows) > a.limit:
+            print(f"... {len(rows) - a.limit} more rows: --limit 0")
+        print(f"{len(like)} likely texts beside the extracted ranges, {len(odd)} less likely"
+              + (f"; {data} runs counted as data (--all lists them)" if data else ""))
+        return 1 if like or odd else 0
     orig = open(a.orig, "rb").read() if a.orig else None
     ptrs = load_slots(a.slots, b) if a.slots else gba_ptrs(b) if a.gba_ptrs else None
     # a table whose 00 is a character (Hachiemon 00=あ) ends strings at its {end} code: NUL there emptied every reach
