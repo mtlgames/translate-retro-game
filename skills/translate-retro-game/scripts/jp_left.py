@@ -1,9 +1,27 @@
 """Find Japanese text still sitting in a built ROM/file: the "is anything left untranslated?" scan.
 
+TEXT THE EXTRACTOR MISSED (run on the ORIGINAL, one unpacked file at a time; EXTRACTED.txt holds one "lo-hi" hex line
+per extracted string; needs no build and no emulator; details at --outside below):
+    python -X utf8 jp_left.py ORIG --outside EXTRACTED.txt (--sjis | --tbl jp.tbl) --limit 0
+
+Other modes:
     python jp_left.py BUILT [--orig ORIG] (--sjis | --tbl jp.tbl [--rows] [--le16]) [--min 4] [--range 80000-BFFFF ... | --ranges FILE]
                       [--limit 200] [--gba-ptrs | --slots FILE] [--known FILE]
     python jp_left.py --log OUT/log.txt (--sjis | --tbl jp.tbl [--le16]) [--min 1]
+    python jp_left.py --log OUT --outside EXTRACTED (--sjis | --tbl jp.tbl) [--mask 1FFFFFF]
 
+--outside FILE  text the extractor missed, from the ORIGINAL ROM (or unpacked file). FILE: the bytes of every extracted
+             string, "lo-hi" hex per line, written by the extractor. Dots-only lines and one kana with dots count as
+             text here. With ORIG: runs in the gaps between those ranges and up to --near bytes (hex) beside them, where
+             sibling tables sit; a run under 4 kana/kanji must end at a control byte, a \\n escape or the table's {code}. --min is 2
+             here: a lone kana is noise in the ROM, only the log shows it. With --log: each drawn string that starts
+             outside them, whatever it holds (ranges in the log's address space; --mask is ANDed to both sides:
+             1FFFFFF turns GBA addresses into file offsets, 7FFFFF folds SNES bank mirrors). --known works for both.
+             A RAM address is a copy: log the address it was copied or unpacked from instead.
+             With --tbl the list ends with runs that share no character pair with the extracted text: mostly data.
+             Those of 4+ characters are only counted once the extracted text has 5,000 pairs to compare with; --all
+             lists them. Hold-out on one game: 5 of 18,400 real strings had no known pair at 6,100 pairs, 49 of
+             22,400 (names) at 4,400.
 --log LOG    runtime scan: the "TEXT <addr> f<frame> <hex bytes>" lines lua/probes/drawlog.lua writes (a log.txt or a
              directory of runs). Prints each distinct drawn string holding Japanese with the frame it first showed.
              Exit 2 when no log holds a TEXT line (the hook never fired: not a clean pass).
@@ -55,6 +73,7 @@ JP = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
 KANA = re.compile(r"[぀-ヿｦ-ﾟ]")
 HALF = re.compile(r"[ｦ-ﾟ]")
 KANJI = re.compile(r"[㐀-鿿]")
+MARKS = re.compile(r"[\W_・･ーｰ]+")  # punctuation, dots, notes, hearts, spaces: no letter, kana or kanji
 CTRL_ARGS = re.compile(r"\{\w+:(\d+)\}$")  # tbl.py control code with argument bytes
 
 
@@ -272,18 +291,55 @@ def scan_dbcs(b, char_at, reach, lo, hi, min_chars):
     return sorted(runs)
 
 
+def visible(char_at, entries=None):
+    """char_at that also counts punctuation, digits and Latin as characters: a control code still breaks a run."""
+    def f(b, i):
+        n = char_at(b, i)
+        if n > 0:
+            return n
+        if entries is None:  # Shift-JIS: 8140-81FC symbols, 824F-829A fullwidth digits and Latin
+            c = int.from_bytes(b[i:i + 2], "big")
+            return 2 if 0x8140 <= c <= 0x81FC or 0x824F <= c <= 0x829A else 0
+        ch = next((entries[k] for k in (bytes(b[i:i + w]) for w in range(-n, 0, -1)) if k in entries), "{")
+        return n if ch[0] in "{[" else -n
+    return f
+
+
+def outside_runs(b, char_at, decode, ranges, near, min_chars):
+    """--outside on a ROM: text-like runs within near bytes of an extracted range but in none. -> [(start, end)]"""
+    out, windows = set(), merge_ranges(f"{max(0, lo - near):X}-{hi + near:X}" for lo, hi in ranges)
+    for lo, hi in windows:
+        edges = [(lo - 1, lo - 1)] + [r for r in ranges if lo <= r[0] <= hi] + [(hi + 1, hi + 1)]
+        for (_, a), (z, _) in zip(edges, edges[1:]):
+            for s, e in scan(b, char_at, a + 1, min(z, len(b)), min_chars):
+                text = decode(b[s:e])
+                core = MARKS.sub("", text)
+                jp, ended = len(JP.findall(core)), e >= len(b) or b[e] < 0x20 or b[e] == 0x5C or char_at(b, e) < 0
+                if jp * 2 < len(core) or "\ufffd" in text:  # mostly digits and Latin: opcodes read as text
+                    continue
+                if text_like(core) if jp > 3 else ended and (jp or re.search("[・･…‥•.。！？!?]", text)):
+                    out.add((s, e))
+    return sorted(out)
+
+
+def pairs(text):
+    """Adjacent character pairs of a decoded string; a {code} breaks the chain."""
+    return {p for part in re.split(r"\{[^}]*\}|\[[^\]]*\]|[.\n]", text) for p in zip(part, part[1:])}
+
+
 LOG = re.compile(r"^TEXT ([0-9A-Fa-f]+) f(\d+) ([0-9A-Fa-f]*)[ \t]*$", re.M)
 
 
-def log_hits(path, char_at, min_chars):
+def log_hits(path, char_at, min_chars, keep=lambda addr: True):
     """drawlog.lua lines in a log.txt (or every log.txt under a directory) -> (frame, address, bytes) for each
-    distinct drawn string holding a Japanese run, in frame order. Exits 2 when no run logged a string at all."""
+    distinct drawn string holding a run of char_at's characters whose address keep() accepts, in frame order.
+    Exits 2 when no run logged a string at all."""
     paths = [os.path.join(r, "log.txt") for r, _, fs in os.walk(path) if "log.txt" in fs] or [path]
     hits, lines = {}, 0
     for p in paths:
         for addr, frame, hx in LOG.findall(open(p, encoding="utf-8", errors="replace").read()):
             s, lines = bytes.fromhex(hx), lines + 1
-            if (addr, s) not in hits and scan(s, char_at, 0, len(s), min_chars):
+            if (addr, s) not in hits and keep(int(addr, 16)) and scan(s, char_at, 0, len(s), min_chars):
                 hits[(addr, s)] = (int(frame), int(addr, 16), s)
     if not lines:  # guardian: a run that died before the hook fired passed as "0 drawn strings with Japanese"
         print(f"{path}: no TEXT lines: the draw hook never fired (DRAW_PC/PTR, --debugger on PS1, or the run failed)",
@@ -312,11 +368,15 @@ def main(argv=None):
     ap.add_argument("--dbcs", action="store_true")
     ap.add_argument("--rows", action="store_true")
     ap.add_argument("--le16", action="store_true")
+    ap.add_argument("--outside", metavar="FILE", help="extracted ranges, one lo-hi per line: report text outside them")
+    ap.add_argument("--all", action="store_true", help="with --outside: also list the runs counted as data")
+    ap.add_argument("--near", type=lambda s: int(s, 16), default=0x400, help="hex bytes beside a range (default 400)")
+    ap.add_argument("--mask", type=lambda s: int(s, 16), default=0xFFFFFFFF, help="hex, for --log --outside")
     a = ap.parse_args(argv)
     if not a.built and not a.log:
         ap.error("give BUILT or --log LOG")
     if a.min is None:
-        a.min = 1 if a.log else 4
+        a.min = 1 if a.log else 2 if a.outside else 4
     if a.sjis:
         char_at = sjis_char_hw if a.halfwidth else sjis_char
         decode = lambda s: s.decode("shift_jis", "replace")  # noqa: E731
@@ -332,19 +392,54 @@ def main(argv=None):
                 out.append(entries[key] if key else ".")  # a control code's key is shorter than code + arguments
                 i += n
             return "".join(out)
+    known = sorted(t[0] for t in hex_lines(a.known) if t) if a.known else []
+    if a.outside:
+        spans = [ln.split("#")[0].strip() for ln in open(a.outside, encoding="utf-8-sig")]
+        listed = merge_ranges("-".join(f"{int(x, 16) & a.mask:X}" for x in s.split("-")) for s in spans if s)
+        if not listed:
+            ap.error(f"{a.outside}: no lo-hi ranges")
+        seen = visible(char_at, None if a.sjis else entries)
     if a.log:
-        found = log_hits(a.log, char_at, a.min)
+        def missed(addr):
+            k = bisect.bisect_right(listed, (addr & a.mask, float("inf"))) - 1
+            return (k < 0 or listed[k][1] < addr & a.mask) and not pointed(known, addr, addr + 1)
+        found = log_hits(a.log, seen, a.min, missed) if a.outside else log_hits(a.log, char_at, a.min)
         for frame, addr, s in found[:a.limit or None]:
             print(f"f{frame} 0x{addr:06X}  {decode(s)}")
-        print(f"{len(found)} drawn strings with Japanese")
+        print(f"{len(found)} drawn strings " + ("outside the extracted ranges" if a.outside else "with Japanese"))
         return 1 if found else 0
     b = open(a.built, "rb").read()
+    if a.outside:
+        phases = [seen] + ([visible(tbl_char(entries, longest, True, 1), entries)] if a.le16 else [])
+        found = sorted({r for f in phases for r in outside_runs(b, f, decode, listed, a.near, a.min)
+                        if not pointed(known, *r)})
+        # one-byte codes read almost any data as kana; Shift-JIS lead bytes already sort that out
+        used = set().union(*(pairs(decode(b[lo:hi + 1])) for lo, hi in listed)) if a.tbl else set()
+        like, odd, data = {}, {}, 0
+        for s, e in found:
+            text = decode(b[s:e])
+            if not a.tbl or pairs(text) & used:
+                like.setdefault(text, []).append((s, e))
+            elif a.all or len(text) < 4 or len(used) < 5000:
+                odd.setdefault(text, []).append((s, e))
+            else:
+                data += 1
+        rows = [f"0x{at[0][0]:06X} {at[0][1] - at[0][0]:4d}B  {text}"
+                + ("  (also " + " ".join(f"0x{s:06X}" for s, _ in at[1:]) + ")" if at[1:] else "")
+                for text, at in [*like.items(), *odd.items()]]
+        if odd:
+            rows.insert(len(like), "-- less likely: no character pair in common with the extracted text")
+        print("\n".join(rows[:a.limit or None]))
+        if a.limit and len(rows) > a.limit:
+            print(f"... {len(rows) - a.limit} more rows: --limit 0")
+        print(f"{len(like)} likely texts beside the extracted ranges, {len(odd)} less likely"
+              + (f"; {data} runs counted as data (--all lists them)" if data else ""))
+        return 1 if like or odd else 0
     orig = open(a.orig, "rb").read() if a.orig else None
     ptrs = load_slots(a.slots, b) if a.slots else gba_ptrs(b) if a.gba_ptrs else None
     # a table whose 00 is a character (Hachiemon 00=あ) ends strings at its {end} code: NUL there emptied every reach
     ends = [k for k, c in entries.items() if c.startswith(("{end", "{goto"))] if a.tbl else []
     reach = slot_reach(ptrs, b, ends=ends or (b"\0",)) if a.slots else None
-    known = sorted(t[0] for t in hex_lines(a.known) if t) if a.known else []
     spans = a.range + ([ln.split("#")[0].strip() for ln in open(a.ranges, encoding="utf-8-sig")] if a.ranges else [])
     ranges = merge_ranges([s for s in spans if s]) or [(0, len(b) - 1)]
     found, skipped = [], 0
